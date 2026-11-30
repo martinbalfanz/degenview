@@ -10,8 +10,6 @@ use degenview_brokers::{Decimal, MarketRef, Side};
 
 use crate::host::paper::PaperHost;
 use crate::i18n::{tr, tr_c};
-use crate::lock::lock;
-use crate::model::DataSource;
 use crate::model::broker::ticket::display;
 use crate::model::broker::venue::TradingVenue;
 use crate::model::paper::ticket::{TicketDraft as PaperTicket, TicketField};
@@ -30,6 +28,8 @@ use crate::trading::model::{
     UnavailableKind, VenueInfo, VenueKind,
 };
 use crate::trading::task::Task;
+use degenview_market_core::DataSource;
+use degenview_market_core::lock::lock;
 
 pub struct PaperBackend {
     host: Arc<Mutex<PaperHost>>,
@@ -107,6 +107,7 @@ pub(crate) fn order_row(order: &PaperOrder) -> OrderRow {
         market: order.instrument.symbol.clone(),
         side: side(order.side),
         kind: kind_label(order.kind).to_owned(),
+        market_order: order.kind == PaperOrderType::Market,
         price: order.limit_price.or(order.stop_price).map(dec),
         trigger: order.limit_price.and(order.stop_price).map(dec),
         filled: dec(order.filled_quantity),

@@ -247,12 +247,8 @@ impl PineStudio {
             .lock()
             .map(|store| {
                 let duplicate = store.pine_subscriptions().iter().any(|s| {
-                    s.is_active()
-                        && s.chart_id == chart.chart_id
-                        && s.instance_id == Some(instance.id)
-                        && s.source_hash == hash
-                        && s.symbol_key == chart.symbol_key
-                        && s.timeframe == chart.timeframe
+                    s.source_hash == hash
+                        && s.arms(chart.on, instance.id, &chart.symbol_key, &chart.timeframe)
                 });
                 (store.webhook_endpoints(), duplicate)
             })
@@ -353,7 +349,7 @@ impl PineStudio {
         let default = format!("{}.pine", script.name);
         let id = id.to_owned();
         let prompt = tr!("Export Script");
-        self.export = Some(work_queue::SNAPSHOTS.start(Some(ctx), move || {
+        self.export = Some(work_queue::SNAPSHOTS.start(Some(ctx.into()), move || {
             let escape = |text: &str| text.replace('\\', "\\\\").replace('"', "\\\"");
             let script = format!(
                 "POSIX path of (choose file name with prompt \"{}\" default name \"{}\")",
@@ -372,10 +368,29 @@ impl PineStudio {
         }));
     }
 
+    /// Whether `raw` is the name the script being renamed already has, which stays as it is.
+    fn is_own_name(&self, raw: &str, renaming: Option<&str>) -> bool {
+        renaming
+            .and_then(|id| self.script_named(id))
+            .is_some_and(|script| script.name == raw)
+    }
+
+    /// What `raw` will be saved as, when that is not what was typed.
+    pub(crate) fn name_note(&self, raw: &str, renaming: Option<&str>) -> Option<String> {
+        if self.is_own_name(raw, renaming) {
+            return None;
+        }
+        let name = crate::model::pine::script_name::portable(raw).ok()?;
+        (name != raw.trim()).then(|| tr!("Will be saved as “{name}”.", name = name))
+    }
+
     /// What is wrong with `raw` as a script's name, if anything. `renaming` is the script being
     /// renamed: its own name is not taken.
     pub(crate) fn name_problem(&self, raw: &str, renaming: Option<&str>) -> Option<String> {
-        match crate::model::pine::script_name::validate(raw) {
+        if self.is_own_name(raw, renaming) {
+            return None;
+        }
+        match crate::model::pine::script_name::portable(raw) {
             Err(error) => (!raw.trim().is_empty()).then(|| error.to_string()),
             Ok(clean) => self
                 .scripts

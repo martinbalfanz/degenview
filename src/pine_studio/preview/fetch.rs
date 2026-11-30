@@ -6,10 +6,10 @@ use super::{
     TIMEFRAME_KEY,
 };
 use crate::format;
-use crate::i18n::tr;
-use crate::model::Timeframe;
 use crate::service::work_queue;
-use crate::service::{self, ProviderError};
+use crate::service::{self};
+use degenview_market::error::ProviderError;
+use degenview_market_core::Timeframe;
 use eframe::egui;
 use std::time::Instant;
 
@@ -18,7 +18,7 @@ impl PreviewState {
     /// Only discard primary candles when their own effective mode changed.
     pub(in crate::pine_studio) fn sync_session(
         &mut self,
-        policy: crate::model::market::yahoo_session::PolicySnapshot,
+        policy: crate::model::yahoo::session::PolicySnapshot,
     ) -> bool {
         if self.session_policy == policy {
             return false;
@@ -69,15 +69,19 @@ impl PreviewState {
             .session_policy
             .effective(market.source, &market.ticker, timeframe)
             .extended;
-        self.inbox = Some(work_queue::start_for(market.source, Some(ctx), move || {
-            service::fetch_klines_with_session(
-                market.source,
-                &market.ticker,
-                timeframe,
-                CANDLE_LIMIT,
-                extended,
-            )
-        }));
+        self.inbox = Some(work_queue::start_for(
+            market.source,
+            Some(ctx.into()),
+            move || {
+                service::fetch_klines_with_session(
+                    market.source,
+                    &market.ticker,
+                    timeframe,
+                    CANDLE_LIMIT,
+                    extended,
+                )
+            },
+        ));
         self.loading = true;
         self.last_fetch = Some(Instant::now());
         self.fetched_for = Some((self.market.clone(), self.timeframe));
@@ -87,11 +91,8 @@ impl PreviewState {
         let Some(fetch) = &mut self.inbox else {
             return;
         };
-        let Some(result) = fetch.poll_or(|| {
-            Err(ProviderError::other(tr!(
-                "The candles could not be loaded."
-            )))
-        }) else {
+        let source = self.market.source;
+        let Some(result) = fetch.poll_or(|| Err(ProviderError::interrupted(source))) else {
             return;
         };
         self.inbox = None;
@@ -107,13 +108,8 @@ impl PreviewState {
 
     pub(super) fn select_market(&mut self, market: PreviewMarket) {
         if market != self.market {
-            self.inbox = None;
-            self.loading = false;
-            self.set_candles(Vec::new());
-            self.show_newest_bars();
+            self.forget_candles();
             self.market = market.clone();
-            self.fetched_for = None;
-            self.error = None;
         }
         self.recents.retain(|m| m != &market);
         self.recents.insert(0, market);
@@ -124,14 +120,21 @@ impl PreviewState {
 
     pub(in crate::pine_studio) fn select_timeframe(&mut self, timeframe: Timeframe) {
         if timeframe != self.timeframe {
-            self.inbox = None;
-            self.loading = false;
+            self.forget_candles();
             self.timeframe = timeframe;
-            self.set_candles(Vec::new());
-            self.show_newest_bars();
-            self.fetched_for = None;
             self.save(TIMEFRAME_KEY, &timeframe);
         }
+    }
+
+    /// Drops the candles of the market or timeframe being left, with the fetch still on its way
+    /// for it: its answer would be taken for the new one's.
+    fn forget_candles(&mut self) {
+        self.set_candles(Vec::new());
+        self.show_newest_bars();
+        self.inbox = None;
+        self.loading = false;
+        self.fetched_for = None;
+        self.error = None;
     }
 
     /// Back to the newest bars with the price axis on autoscale, as the workspace does when a

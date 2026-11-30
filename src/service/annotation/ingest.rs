@@ -11,7 +11,8 @@
 
 use crate::i18n::tr;
 use crate::model::annotation::asset::StoredAsset;
-use crate::model::encoding::{base64_decode, base64_encode, sha256_hex};
+use crate::model::encoding::sha256_hex;
+use degenview_market_core::encoding::{base64_decode, base64_encode};
 use image::{
     DynamicImage, ImageEncoder, ImageFormat, ImageReader, Limits, RgbaImage, imageops::FilterType,
 };

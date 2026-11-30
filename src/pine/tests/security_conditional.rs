@@ -3,7 +3,7 @@
 //! whether its value is used (audit item 22).
 
 use super::bench::run_script;
-use crate::model::Kline;
+use degenview_market_core::Kline;
 
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 3_600_000;
@@ -103,6 +103,11 @@ fn a_call_that_skips_the_high_low_and_volume_of_a_candle_still_sees_them() {
 #[test]
 fn a_call_first_reached_late_builds_the_history_from_the_first_bar() {
     assert_same("bar_index > 37", "ta.ema(close, 4)");
+}
+
+#[test]
+fn a_call_that_skips_some_bars_still_records_the_builtins_it_indexes() {
+    assert_same("bar_index % 3 != 1", "ta.tr[1] + hlcc4[1] + dayofweek[1]");
 }
 
 #[test]

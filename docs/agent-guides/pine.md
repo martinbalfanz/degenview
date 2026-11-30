@@ -10,6 +10,9 @@
 - `log.*()` goes to `Session.logs`, never `RuntimeState` (rollback would discard it). Opt-in
   (`ExecutionController::with_logs`); readers apply `LogBatch`es in order via `LogHistory`. Limits in
   `pine::logs`; read [Pine Logs](../pine-logs.md) before changing them.
+- `ta.tr`, `ta.atr`, `ta.kc`, `ta.kcw`, `ta.dmi` and `ta.supertrend` are checked against TradingView's
+  own logs; what still differs and how to measure more is in
+  [`ta.*` against TradingView](../pine-ta-parity.md). Read it before changing them.
 - Debugger (`pine/debug/`, [Pine debugger](../pine-debugger.md)) is opt-in: `Session::debug` is
   `None` unless `attach_debugger` ran; hooks (statement loop, `invoke`, `execute_bar`,
   `request.security` evaluator) test it and call `#[cold] #[inline(never)]` helpers. Never hook
@@ -36,35 +39,100 @@
 - `request.footprint()` handles are stateless (footprint = bar index; `volume_row` = bar index +
   row); data in `Session::footprints`, outside `RuntimeState` so rollback does not copy it. Read
   [Pine volume footprints](../pine-footprint.md) before changing the algorithm: mostly inferred.
+- `ta.*` and a missing (`na`) source bar, as measured on TradingView (Binance bars, probes P03/P09, and the 120-bar comparison in [`ta.*` against TradingView](../pine-ta-parity.md#a-missing-source-bar)):
+  `ta.ema`, `ta.rma`, `ta.macd` and the legs of `ta.kc`, `ta.tsi` and `ta.rsi` are `extra::Derived`
+  averages: a `na` bar gives `na`, leaves the state alone and the average starts as the mean of the
+  first `length` values that exist. `ta.rsi` is `na` while `ta.change(src)` is (the `na` bar and the one
+  after). `ta.stdev`, `ta.variance`, `ta.median`, `ta.range`, `math.sum` and the stdev of `ta.bb` /
+  `ta.bbw` skip the `na` bar and keep their value there (`last_valid`). `ta.wma` is `na` on the bar and
+  later windows hold the last value before it in its slot. `ta.dev` stays strict (TradingView is,
+  against its own manual). **Measured on TradingView, still
+  strict here** (`na` for `length` bars after a gap, where TradingView carries on): `ta.cmo`,
+  `ta.correlation`, `ta.hma`, `ta.mode`, `ta.vwma`, `ta.mfi`, `ta.percentrank`, `ta.highest`,
+  `ta.lowest`, `ta.highestbars`, `ta.lowestbars`, `ta.rising`, `ta.falling`, `ta.cum`: what each does is
+  in [`ta.*` against TradingView](../pine-ta-parity.md#a-missing-source-bar). Every other `ta.*`
+  function is unmeasured here. Never add a per-bar growing field to
+  `ta::State` for this (cloned on every realtime tick).
+- `ta.*` edge rules measured on TradingView (probes P09-P11): `ta.cmo` is `na` on a window where
+  nothing moved (0/0); `ta.cci` repeats its previous value when the window is flat; `ta.mfi` is 100
+  whenever the down flow is 0 (up flow or not) and, because a missing change counts the source on both
+  sides as the reference code reads it, has its first value on bar `length - 1`; `ta.stoch` repeats the
+  previous raw %K when the source sits exactly on a window with no range (a source 5e-11 off it is `na`) and is
+  `na` when the range is 0 and the source is elsewhere; `ta.percentile_linear_interpolation` and
+  `array.percentile_linear_interpolation` interpolate at the 0-based position `p * n - 0.5` held
+  in `[0, n - 1]` (nearest rank is `ceil(p * n)` and already matched). `ta.wvad` on a bar without a range
+  is `na`: **not measured** on TradingView.
+- A chart run's output is of one series (`host::pine::chart::Series`: `SymbolInfo` with the market
+  and chart type, the timeframe, a price-based type's `Construction` and bar length). A restart for a
+  new source, inputs or colours keeps the last valid output up; over another series only what the
+  script declares is kept (`Declared`: where it draws and what can be restyled), never what it
+  computed, which is of other bars (bar-index right-aligned, so old plots, candles and drawings would
+  land on the new ones). Until the new run answers there is no output: the chart draws
+  `VisualOutput::placement`, and `status`/`output` say `None`, never an empty result. Whoever reads
+  a run that no frame may have brought up to date says what it has to be of: `last_outputs` takes the
+  series (snapshots), `status_of` the instance and the series (MCP). Anything new the chart passes a
+  run that changes what its bars are goes into `Series`, not into a second check. Whoever hands a
+  card its candles keeps its timeframe theirs, drawn or not (`Chart::note_arrival`, the Studio
+  preview, which drops a fetch in flight when its market or timeframe changes).
+- An output numbers bars from the first one its run saw, and a stopped script's ends early. The
+  host keeps each result with the bars it was computed over (`Computed`) and hands the chart a copy
+  laid on the chart's bars, matched bar by bar by open time (`BarMap`, `VisualOutput::on_bars`),
+  so what draws it takes output bar `i` for chart bar `i`. That covers a stopped run, a kept last
+  valid output after older history was paged in or a gap was filled, and the frames before a new
+  bar's run answers. `status`/`output` stay on the run's own bar numbers (the report, MCP).
+- A stopped script's state ends on a whole bar: `halt` restores the state before the failing one,
+  and where a history replay kept none, `settle_failed_replay` runs the earlier bars again, off the
+  evaluation deadline (cut short, it would leave another half-run bar).
 - Execution-model gaps: [the audit](../reviews/pine-execution-model-audit.md); read it before relying
   on rollback exceptions. Still open: broker orders do not survive a rolled-back tick; runtime errors
   do not halt the script.
-- Function locals (`Session::invoke_with`): the variable table is flat. An ordinary local hides an
-  outer variable of its name only from its declaration on: a block's to the end of that execution of
-  the block, a top-level one to the end of the call (the call's `saved`). Which block declarations
-  hide something is decided statically: `scopes::mark_shadowing` (at session build, for the script
-  and its libraries) flags an ordinary declaration in a block whose name was a global, local,
-  parameter or builtin variable just before it (`Declaration::shadows`, an id into
-  `Session::shadow_names`); a name that only a slot left by an earlier iteration or bar holds is not
-  an outer binding. Only a flagged declaration saves the outer value, onto `Session::shadow_stack`,
-  after its initializer ran (so a `:=` in the initializer is the outer variable's and stays) and
-  before the local is set; `run_block` puts back down to its mark, in reverse, however the block
-  ends (each branch, arm and loop iteration is its own execution). A `:=` above the declaration or
-  in another branch stays too. A loop's counters work the same way (`ForRange::shadows`,
-  `ForIn::shadows` for the index and the value): a counter that hides a visible name saves the outer
-  value after the bounds or the collection were evaluated and puts it back when the loop ends; one
-  that hides nothing stays in the table, so `i[1]` reads the previous bar's last count. Only
-  `var`/`varip` locals are set at entry (stash value, else unset so the
-  declaration initialises them), so one hides a global of its name for the whole call. Scopes are
-  lexical: a nested call first sets each name its calling function's locals hide back to the global
-  (`uncover_caller_globals`, from the caller's `saved` on `Session::call_frames`; by induction each
-  call starts on the globals) and gives the caller its values back after
-  (`cover_caller_globals`). Only locals named like a script global (top-level declarations,
-  `scopes::top_level_declarations`; first in `RuntimeFunction::saved_order`, `global_locals` of
-  them) are looked at:
-  a call from the script's top level, or from a function whose locals share no global's name,
-  costs nothing. The debugger's frame gets the caller's values first, then `saved`.
-  `call_frames` is kept inside `request.security`: a function there reads the chart's global.
+- Locals share the flat variable table, so none may share a name with something else alive at once.
+  `syntax::rename` makes that true when the session is built (first, before `hoist::lazy_history` and
+  `call_binding::bind`, so those judge variables and not written names; for the script
+  and each imported library): a local or parameter whose name is also a global, a builtin variable
+  (`low`), a parameter or another local becomes `name#<site>` (`name#L<n>_<site>` in the nth library,
+  where every local is renamed), and every read `scopes::resolve` bound to it follows (the head of a
+  dotted name too; a call that reads no variable keeps its name). A name nothing else uses stays as written; a
+  global always does. `Parameter::name` is the label named arguments use, `Parameter::slot` the
+  variable. Nothing saves or restores values around blocks, loops or calls to hide a global, and a
+  function reads the global whatever its caller declared. A call still parks its locals' previous
+  values (`invoke_with`'s `saved`, `restore_saved`) so none outlives it. A loop counter or block local
+  that nothing shares stays in the table, so `i[1]` reads the previous bar's last count. `var`/`varip`
+  locals are set at entry (stash value, else unset so the declaration initialises them). A call
+  stashes only the ones that are set: "declared" is "present in the table", so a `var` in a block
+  that has not run must leave no entry (not an `na`). TradingView initialises it on the block's
+  first run (measured 2026-11-28).
+  - **`for [x, y] in` and outer names** (TradingView, measured 2026-11-28; it looks like a
+    compiler slip there, copied because scripts are written against what runs). Where the nearest
+    `=` declaration or loop variable of a name (parameters not counted: a global wins over a
+    parameter of its name) is an `=` declaration, the body reads that variable;
+    `scopes::resolve` binds it so and lists the loop's slot as `unread`, which the rename turns
+    into `_`. The single form and the counting loop always read their own variable. A `for ... in`
+    name cannot be assigned (`PINE3075`, CE10174). The type checker gives a shadowing pair name the
+    outer variable's type, which is what runs. Not copied: TradingView refuses a use that does not
+    type-check for both the loop's type and the variable's (we check the variable's), and `name[1]`
+    on a `for ... in` name (CE10070).
+  - **A call that reads no variable keeps its written name; a variable is held under its slot.**
+    `call_binding::is_declared_call` says which, mirroring the chain's order: a builtin
+    (`is_builtin_call`: `route_of`, plus the by-value names in `is_by_value`: `request.*`, `log.*`,
+    `ticker.*`, `str.split`, …), `Type.new` of a declared type, and a function or constructor of an
+    imported library (`lib.f`, `lib.Type.new`). So `log.info(...)` and `lib.f()` work in a function
+    that has a local `log` or `lib`, and the post-rename passes
+    (`security_slice`, `replays_chart_bars`, `looks_ahead`) still see `request.security`. A call on a
+    variable (`levels.push(x)`) is renamed with its receiver. `resolve_identifier` finds variables and
+    fields by the held name and every builtin table (`market`, `flags`, `builtins::color`/`constant`,
+    libraries, named constants, enums, `ta.*` variables, `line.all`) by `rename::display_text`, so
+    `color.red` is the constant where `color` is a local without that field. The debugger applies the
+    builtin part of that rule to a watch, condition or logpoint (`DebugExpression::in_scope`); it
+    refuses constructors and the script's functions. A new builtin family
+    must be a `Route` or listed in `is_by_value`; `every_registered_function_is_a_builtin_call` fails
+    otherwise.
+  - Anything that shows a name uses `rename::display_name` (`level#42` → `level`). The debugger builds
+    its `SourceMap` from a renamed copy (`ScopeEntry::name` is the interpreter's name, `display()` the
+    script's) and `DebugExpression::in_scope` rewrites a watch's names through the scope at the frame,
+    so `u` in a block that hides a global `u` is the block's.
+  - New code that reads or writes a variable by name does so after the rename; a pass that runs before
+    it (the compiler, the type checker) sees the names as written.
 - `varip` (`Session::intrabar`): globals kept by name, user-function locals by call-site stash key
   (`invoke_with`'s `stash_key`, via `intrabar_key`). After an unconfirmed tick
   `capture_intrabar_objects` keeps what each `varip` variable and `varip` UDT field points at plus
@@ -73,14 +141,42 @@
   cleared at a new bar and at the close. Never add `RuntimeState` fields for this: cloned per tick,
   one extra set measured 11% slower with four sessions.
 - Builtin variables read with `[]` (`hlcc4[1]`, `ta.tr[1]`) are recorded by `read_history_builtins`
-  at each confirmed bar's end; names found once by `history_builtin_names`. Not inside
-  `request.security`.
+  at each confirmed bar's end; names found once by `history_builtin_names`. Inside
+  `request.security` the same call runs in the request's frame, before its candle is committed
+  (`evaluate_higher_timeframe`), so `ta.tr[1]` reads the requested series' previous bar.
+- `strategy.*` state reaching the `expression` of `request.security`, `request.security_lower_tf` or
+  `request.seed` is a compile error (`PINE3074`, TradingView's CE10059), `check/request_rules.rs`.
+  A request's own broker is empty, so nothing it could read there is meaningful. It is a
+  flow-insensitive data-flow pass over the whole script: variables, assignments (also after the
+  request), conditions around them, objects, collections, functions and parameters carry the state.
+  Measured on TradingView (2026-11-26), including quirks that are copied on purpose: only the first
+  condition of an `if` chain or `switch` is followed (not `else if`, not later arms); the value of
+  `x = if …` ignores lines it does not use, a function body counts every line. Symbol, timeframe
+  and `strategy.long`/`strategy.short` are fine. Do not "fix" a quirk without compiling the case on
+  TradingView first; a stricter rule breaks working scripts. When probing, compile every case with a
+  fresh message timestamp: an earlier rule here was measured from stale ones and was wrong.
 - Breakpoints and watches: local `scriptDebug.state` setting (never synced; in `sync::record::policy`'s local
   keys).
 - `once` finished flag: `RuntimeState::once_finished` (by site key), deliberately in working state:
   a rolled-back unconfirmed realtime tick keeps the structure active until the block runs on a
   closing tick (as TradingView documents). Condition evaluated every bar (like `if`) so `ta.*` keeps
   history.
+- Map `for [key, value] in m` uses the map's insertion order and reads each value when its
+  iteration starts. Replacing a value does not change the order; adding or removing a key during
+  direct iteration raises `PINE4039`, including changes through aliases. This follows the documented
+  TradingView restriction on changing a map's size; the exact error timing and visibility of
+  replacement values have not been verified on TradingView. A `map<float, V>` exposes numeric keys
+  as floats, including whole-number keys that share the internal lookup key with an integer.
+- A map made with `map.new<K, V>()` keeps its declared types and refuses a write of any other
+  (`PINE4040` at run time; `PINE3073` when the checker knows the types): `put` and `put_all` widen an
+  int to a float and take `na` as a value, nothing else. A slot declared as a script type or enum is
+  only checked to be an object handle or an enum member; which type it is, is the checker's. A refused
+  `put_all` stores nothing. `map.new<K, V>(...)` takes no arguments (`PINE3072`).
+  Checked on TradingView (2026-11-25): `put`/`put_all` with a wrong key or value type, and
+  `map.new<K, V>(1)`, are compile errors; a `map<string, int>` goes into `put_all` of a
+  `map<string, float>` and into a `map<float, float>` parameter, but a `map<float, float>` does not
+  go into a `map<int, float>`, and a `map<int, float>` cannot be assigned to a `map<float, float>`
+  variable (`Ty::assignable`: a call may widen, an assignment may not).
 - `matrix.*`: `matrix_builtins` (names in `MEMBERS`, offered directly by the editor).
   - Element arithmetic (`sum`, `diff`, `mult`) via `operators::apply` (ints stay ints, `na`
     propagates); float numerics (`pow`, `kron`, linear algebra) convert to
@@ -125,6 +221,17 @@
   match to a pixel at every size; widths differ by a few percent because the font does.
   A box's text is clipped to its top and bottom but runs past its sides, as on TradingView (a
   `size.huge` `0123` is wider than a narrow box).
+  A line's `extend.right` runs past its second point and `extend.left` past its first, so a line
+  written right to left swaps sides and an upright one extends up or down. A linefill is the band
+  between the two lines run on only to the sides both extend (`LineExtend::shared`). Its extended
+  ends lie where each line first leaves the plot enlarged by its own width and height on every
+  side, which shows when the lines run opposite ways. It is drawn as two triangles that meet where
+  its outline crosses itself (`geometry::band_triangles`). Boxes differ: their sides are by
+  position, whichever of `left`/`right` is larger. All measured on TradingView.
+  An extended box (`extend.*`) runs to the plot's edge from any distance, with no border on that
+  side (`geometry::extended_box`), and its text stays placed by `left`/`right`. TradingView does the
+  same once it has loaded those bars; before that it places the text of a box on older bars within
+  the view, which is not copied (probe by scrolling back first).
   Unmeasured: the text a `plotshape` puts beside a non-label shape (reads the label scale) and the
   size of `plotchar` glyphs (always 12 points).
 - Hover tooltips (`tooltip=`, `label.set_tooltip`, `table.cell_set_tooltip`):
@@ -143,27 +250,51 @@
   `ignored_features::ignored_values` (PINE7004) is empty but kept for the next unsupported constant.
 - `ta.pivot_point_levels`: running period OHLC in `ta::State::pivot` (`ta_extra::PivotPeriod`),
   starting at each anchor bar; levels set at a period's end hold until the next ends; `developing`
-  uses the running period. Classic published formulas (reference lists none); Woodie's uses the
+  uses the running period; Woodie with `developing = true` is a runtime error (`PINE4035`, naming
+  TradingView's RE10128). Classic published formulas (reference lists none); Woodie's uses the
   setting bar's open. Unchecked against TradingView output. `ta.rci` = Spearman
   (Pearson on mid-ranks) x 100.
-- `timeframe.change(tf)` is per call site, like `ta.change`: `ta::State::bar_times` (in
-  `RuntimeState::ta_states`, key `site_key`) holds the open time of the bar the site last ran on
-  and of the one before (`ta::previous_bar_time`), and the call compares the current bar with the
-  second. The first run of a site is false (no earlier run to compare with), a site that a branch,
-  a short-circuit, a `switch` arm or a conditionally called function skips keeps the last bar it ran
-  on, the runs of one bar (a loop) all see the same earlier bar, and two call sites, or one
-  function reached from two sites, never share it. Inside `request.security` the site's state is
-  the request's own. It does not read the chart's previous bar (`last_committed_open_time` is only
-  the guard against a repeated bar). Measured on TradingView (probe R2, BINANCE:BTCUSDT 4h, 84
-  fixed bars, 2026-11-01..11-15, the call counted per day): global every bar 14; `if` over the
-  window 13; `if inw and hour == 4` 13 (the chart-bar rule gives 0); `if hour == 4` that also runs
-  before the window 14; the two sides of an `if`/`else` 13 and 13; ternary, `and`, `switch` arm 13;
-  a function called conditionally 13, from two sites 13 and 13; two sites on every bar 13 and 13;
-  `"D"` and `"W"` at `hour == 4` 14 and 2; a `for i = 0 to 2` loop 39 (13 days x 3 runs, not
-  13); inside `request.security("240", ...)` 14 (`hour == 4`) and 13 (window). DegenView gives
-  the same 22 values on the same candles. Not measured: a series-string timeframe that changes between runs of
-  one site (the previous bar is compared under the current timeframe). `ta.*` in a `for` loop
-  still pushes one history entry per run (audit items 20/21), which `timeframe.change` does not.
+- `timeframe.change(tf)` is per call site, like `ta.change` of the period: `ta::State::periods` (in
+  `RuntimeState::ta_states`, key `site_key`) holds where the period found by the bar the site last
+  ran on opens, and the same for the bar before (`ta::previous_period`). A run compares the period
+  its own timeframe finds for the current bar with the one kept from the previous bar, so the
+  timeframe may differ from run to run (`h < 12 ? "D" : "W"` changes whenever the two periods open
+  at different times). It is not the previous bar's time cut by the current timeframe.
+  - The first run of a site is false. A site that a branch, a short-circuit, a `switch` arm or a
+    conditionally called function skips keeps what it found on the last bar it ran on. Two call
+    sites, or one function reached from two sites, never share it; inside `request.security` the
+    state is the request's own. The runs of one bar (a loop) all compare with the previous bar,
+    and what the last run found is what the next bar compares with.
+  - `""` is the running series' own timeframe.
+  - Periods are cut on the grid of the series the call runs on (`Session::request_grid`, else the
+    chart's `symbol.grid`), so a request for a stock counts the same from a crypto chart as from a
+    stock one (probe Q1: `"240"`, `"D"` and a mix over ten sessions, 20, 10 and 20, and Bitcoin's
+    72, 12 and 60, from either chart).
+  - On a 24/7 market a period is named by its bucket's start. On a market with closing hours it is
+    named by the first bar the series has in the bucket (`Session::period_of`, from `series_bars`,
+    which a stock script that calls `timeframe.change` therefore keeps): a day, week or month opens
+    with its first bar, so the day, the week that begins with it and the session's first `"240"`
+    are one period, after a holiday too, without a holiday calendar (probe Q2, AAPL 30m around
+    Labor Day and New Year: `"D"` before noon else `"W"` 16 and 20, else `"M"` 21). A history that
+    starts inside a period names it by its first loaded bar. `time("W")` still reads the calendar's
+    Monday where TradingView reads the first traded day (Q2: 8 September against 7).
+  - It does not read the chart's previous bar (`last_committed_open_time` only guards against a
+    repeated bar).
+  - Measured on TradingView over fixed windows. Per call site (probe R2, BINANCE:BTCUSDT 4h,
+    2026-11-01..11-15): global every bar 14; `if` over the window 13; `if inw and hour == 4` 13;
+    `if hour == 4` that also runs before the window 14; each side of an `if`/`else` 13; ternary,
+    `and`, `switch` arm 13; a conditionally called function 13, from two sites 13 and 13; two sites
+    on every bar 13 and 13; `"D"` and `"W"` at `hour == 4` 14 and 2; a three-run loop 39; inside
+    `request.security` 14 and 13. A timeframe that varies (probes R6, R8): `"D"` before noon else
+    `"W"` 25; `"W"` at 04:00 else `"D"` 37; `"240"` and `"D"` on alternate bars 69; through a
+    function 25; in a request 26; a loop naming `"D"`, `"W"`, `"240"` 69, 81, 83; weeks against
+    months to November 31, 88 and 1866; `""` 83 of 84 bars. Stock (probe R9, NASDAQ:AAPL 30m,
+    18 sessions): `"D"` 17, `"240"` 35, `"D"` before noon else `"240"` 35, `"240"`/`"60"`
+    alternating 197, `"D"` before noon else `"W"` 31. `""` inside `"D"`, `"W"`, same-timeframe and
+    `"720"` requests (Q3) 14, 2, 84 and 28. DegenView gives the same values on the same bar times
+    (`"2W"` on AAPL 1D needs the yearly week anchor of `degenview_market_core::market::bucket`). Not measured: a
+    stock's `""`. `ta.*` in a `for` loop still pushes one history entry per run (audit items 20/21),
+    which `timeframe.change` does not.
 - `session.*` reads `trading_session::MarketSessions` by `syminfo.type`: crypto 24x7 UTC (session =
   UTC day); `stock` New York 09:30-16:00 weekdays, pre- from 04:00, post- to 20:00. Charts show the
   regular session, so `isfirstbar`/`islastbar` equal their `_regular` forms; a bar of a day or more
@@ -185,10 +316,12 @@
   time-based bar ends is its own close (`Session::bar_end`: `close_time + 1`), which `time_close`, a bar's
   intrabar window and the completion of a higher-timeframe bar all use. Pine's month is 30 days and a real one
   has up to 31, and a `59s` day ends in a 24 s bucket. A price-based chart's bars have no close of their own, so
-  they use the length.
+  they use the length, a month, quarter or year the calendar's (`bucket::close_time`).
   What the provider could not give for a series (`Session::security_series`, `SeriesAnswer`) is only how things
-  stood: it is asked for again after `security_retry_after` (15 s) and at once after a rebuild, while what it did
-  give (even an empty list) is kept for the session.
+  stood: it is asked for again after `security_retry_after` (15 s) and at once after a rebuild. What it did give
+  (even an empty list) is kept for the run, the bars of one history load, and not beyond: a rebuild
+  (`Session::reset`) asks again, since the chart it answered for may have grown or a live candle moved on (the
+  host's own cache answers a repeat of the same span cheaply).
 - `strategy.*` statistics: `strategy_builtins::statistic`, computed from the broker per read (trade
   lists) except equity extremes, kept by `Broker` as bars arrive (`EquityExtremes`, rolled back with
   state) and merged with the running bar. Losses negative in averages (`avg_losing_trade`), positive
@@ -297,29 +430,115 @@ functions and statements change), `reads.rs`, `locate.rs` (the blocks around a r
   stays its own.
 - **Request context.** The site's state starts at `bar_index` −1 (`RuntimeState::before_first_bar`),
   so a request's first candle is bar 0 and `barstate.isfirst` is true on it. `barstate.*` in a request
-  follow the chart bar the call runs for (`ChartBar`): realtime when the chart bar is and the
-  candle does not end before it opens (an older candle caught up on a live bar is history; a
-  developing candle on a historical bar is history), and `islast` / `islastconfirmedhistory` on the
-  candle that holds the chart bar's final instant, the end of its bucket (a 5h bar opened at 20:00
-  ends at midnight), when the chart bar has them. `islastconfirmedhistory` belongs to the requested
-  series: the last candle that closed by the history's end (`Session::history_end`) whose successor
-  ends after it, so a `"1D"` request on a 4h chart has it on yesterday's day (TradingView probe P12,
-  2026-11-21). A `"60"` request reads 1 there where TradingView read 0, which splits history from
-  realtime by wall-clock time. `barstate.isnew` in a request is true on history and, in real time,
+  follow the chart bar the call runs for (`ChartBar`). A candle is realtime when the chart bar is and
+  the candle ends after the history did (`Session::history_end`: the end of the chart's last history
+  bar, and with a live bar after it the moment of the load, `Session::now_ms`, which lies inside that
+  bar). A candle that closed before the load is history even inside the live chart bar: of the 15m
+  candles of a live 4h bar only the one forming at the load is realtime (TradingView probe S2,
+  2026-11-24), and a developing candle on a historical bar is history.
+  `islast` belongs to the requested series, not to the chart bar: it is true on the series' final
+  candle on every chart bar that reads it, a `"1D"` request with `lookahead_on` on each chart bar of
+  the day still forming (probes A, R3, R4). A series folded from the chart's bars has it on the
+  candle that holds the chart's last bar's final instant (`ChartBar::last_end`, the end of its bucket:
+  a 5h bar opened at 20:00 ends at midnight); a series the provider holds (finer, foreign) by its last
+  candle (`SeriesEdges`). `islastconfirmedhistory` is the series' last candle that closed by the
+  history's end, whose successor ends after it (folded) or the last in the list that closed by it
+  (provider): `"1D"` on a 4h chart has it on yesterday's day (probe P12), a `"15"` request on the
+  live 4h bar on the candle closed last before the load, and a closed stock's last hourly candle has
+  both (probe S2). So a lower-timeframe request reads no `islastconfirmedhistory` on the chart's last
+  confirmed history bar (probe R4: 15, 60 and 120 read 38, 240 54) and the forming candle is the one
+  with `islast` and `isrealtime`. `barstate.isnew` in a request is true on history and, in real time,
   on the first tick of the chart bar that opens the candle; a chart bar that starts inside a candle,
   or a later tick, reads false (`ChartBar::new`; TradingView probe C, 2026-11-21: one true tick per
   requested candle open, none on a mid-candle chart bar). TradingView fires it one tick after the
-  chart bar that opened the candle (feed latency, not modelled here).
+  chart bar that opened the candle (feed latency, not modelled here), and a finer request's own
+  candles open between the chart's ticks: probe R3 (BTCUSDT 5m, 9.6 minutes) read isnew true on 29
+  of 1,373 ticks for `"1"`, about three per candle open, which this runtime cannot show: a series
+  the provider gave is asked for again on a realtime tick only once it is 30 s old
+  (`Session::security_live_refresh`, the host cache's lifetime), so a candle opens in the list up to
+  that long after TradingView shows it. Before that refresh a bar that opened after the load read an
+  empty list for as long as the chart stayed loaded (real window, BTCUSDT 5m with a `"1"` request,
+  14:20: `n = 0`). A refresh the provider fails keeps the candles the run had; history runs never
+  refresh (a rebuild asks again).
+  `barstate.ishistory` in a request is `!isrealtime`, the final incomplete candle included. Probes
+  A and B (2026-11-21) read ishistory 0 and isrealtime 0 there; that did not reproduce. Measured
+  2026-11-23 to 11-26 (flags islast isconfirmed ishistory isrealtime islastconfirmedhistory), the
+  setup of those probes with the market closed (AAPL 1D, `"1M"`, `lookahead_on`, US Thanksgiving)
+  reads `0 1 1 0 1` on Oct 1, 15 and 30 as they did and `1 0 1 0 0` on Nov 2, 10 and 20; the
+  incomplete candle also read ishistory 1 on XETR:SAP, TSE:7203 and ASX:BHP closed, on the history
+  bars of a live BTCUSDT 4h chart and in Bar Replay on BTCUSDT 1D. Not checked: the primary NASDAQ
+  feed and intraday replay (paid plans).
   `barstate.isconfirmed` in a request is true once the candle closed, and on history also for a
   developing candle (`lookahead_on`) that closes by the history's end (`ChartBar::loaded_end`): the
   candle is complete in the data whichever chart bar reads it. The candle still open at the
-  history's end, and one developing in real time, read false (TradingView probes A, B and R1).
+  history's end, and one developing in real time, read false (TradingView probes A, B and R1). The
+  same holds for the elements of a finer request: the newest intrabar of a live chart bar is still
+  forming, so it runs as a tick (`ChartBar::has_closed`, no commit) and reads islast + isrealtime and
+  not isconfirmed (probe S4, BTCUSDT 1h, a `"5"` request at 13:11: `38 54 9`, the second tick on; a
+  script that ran through the candle's close keeps the flags it had then, which a fresh load cannot
+  reproduce). A finer request to another symbol takes the same path (`serve_finer_series`), not the
+  higher-timeframe one: the last intrabar stands for the chart bar and the first with `lookahead_on`,
+  on history and on the live bar alike (probe S5: ETHUSDT `"5"` on a BTCUSDT 1h chart reads offset
+  55 / 0 on a history bar and 20 / 0 on the live one at 13:22, like BTCUSDT's own).
+  A stock's buckets are cut on its session, not the UTC day (`bucket::Grid::UsEquities`, see
+  [Market data](market-data.md#timeframes)): `SymbolInfo::grid` is the chart's grid, the provider
+  says another symbol's (`SecurityDataProvider::grid`), and every `time::bucket` helper takes it. A
+  4h candle of AAPL ends at 13:30 and at 16:00 New York, so a request closes the chart bar that ends
+  there, and a day, week or month ends at the close of its last weekday (`Grid::session_end_ms`),
+  not at the next UTC midnight (TradingView probe A8, 2026-11-25). A bucket that stops before the
+  next one opens means a candle's successor is not found from where it ends: use
+  `time::bucket::following_end` (the next bucket that can trade, `Grid::following_end_ms`), as
+  `islastconfirmedhistory` does for a folded series. Asking for the bucket at the candle's own end
+  answers with the same week again, and no stock week or month was ever the last confirmed one
+  (AAPL 1D, 2026-11-26: the completed week and month read it). The differences that remain
+  (extended hours, early closes, holidays, the `time("D")` of a day) are listed in
+  [Market data](market-data.md#timeframes).
+  `gaps_on` puts the value on the chart bar that closes the candle (`SecurityRequest::gaps_on`,
+  `Session::owns_value`), and on the live bar that closes it the developing candle's value; with
+  `lookahead_on` on the bar that opens the candle. Every other bar is `na`, for the chart's own symbol
+  and another alike (probe S6b, BTCUSDT 1h live, a `"120"` request over the last three bars:
+  `-60 / na / -60` and, with `lookahead_on`, `na / 0 / na`; `"60"` reads `0` on the live bar, which
+  is its candle's only chart bar). A finer request ignores `gaps` (probe S6: `"5"` reads the same
+  candles with it as without).
   `timeframe.change` in a request is per call site of the request's own state, so it is false on
   the first candle of the series (see the per-site rule above), TradingView-measured.
   A chart bar completes a higher-timeframe candle when its own end (`ChartBar::end`, the end of its
   bucket) reaches the candle's, never `open_time` plus the chart's length: a monthly chart is a
   nominal 30 days, so a 31-day month would never close its quarter or year and the `"3M"` / `"12M"`
   request would arrive one bar late (TradingView probe R5, BTCUSDT 1M).
+  The chart's bar length is Pine's nominal one for a calendar bar (`bucket::nominal_length`):
+  `Session` reads it off the bars when the app does not state it, and a 31-day month measures
+  2,678,400 s, which made a `"M"` request on a monthly chart look finer than the chart and be served
+  from other candles (real window, BTCUSDT 1M: `"W"` span 102, `"M"` span 33; now 100 and 23, as
+  TradingView).
+  A request finer than the chart reads the last of the chart bar's intrabars, the first with
+  `lookahead_on` (an AAPL 1D chart reads a `"60"` request's 15:30 candle, and 9:30 with it, probe S1);
+  its `timeframe.change("D")` sums to 0 over a window for the last intrabar and to the number of
+  days for the first. A candle belongs to the chart bar its last instant falls in, the bar running
+  from where it opens to where it closes (`Session::bar_end`, `serve_intrabars`): a stock's daily bar opens at 14:30 UTC and
+  its 4h candles are cut at 12, 16 and 20 UTC, so the 12:00 candle that ends at 16:00 belongs to the
+  day it ends in, not to the day before, and a 31-day month holds its last day (probes R2 and R5).
+  On a realtime chart bar the same `lookahead_on` still returns the chart bar's FIRST intrabar, for a
+  bar the script loaded inside and for one that opened while it ran, and `lookahead_off` the latest
+  (probe S3, BTCUSDT 5m, `"1"` request, 2026-11-24); the Pine docs say a realtime bar returns the
+  latest intrabar whatever the setting, TradingView does not.
+  The chart's last bar is read from the data, never estimated with a length: `Session::load_history`
+  takes the live bar's own open (`live_open`, from `ExecutionController::rebuild`), because
+  `last open + 30 days` put `last_bar_time` on March 31 on a monthly chart with a live April bar and
+  made the January-March candle the last one. The provider's range is `[start, end)` and covers up to
+  where the last bar closes, the later of its calendar end (`bucket::bar_end`) and its open plus the
+  chart's length (a stock's :30 hourly bar is off the UTC grid): cut at "October 1 + 30 days" the
+  provider never sent October 31. `time_close` of a month, quarter or year is the calendar's
+  (`bucket::close_time`; TradingView, BTCUSDT 1M: 31 days for October, 28 for February, the next bar
+  opens at the close); other bars keep open + length. `Session::security_series` lives for one run:
+  `reset` clears it, so a reloaded history asks the provider again. Not done: TradingView's
+  `timeframe.in_seconds("M")` is 2,628,003 (3M 7,884,009, 12M 31,536,036, probe T2), the engine's
+  month is 30 days (2,592,000); both sides of every comparison use the same nominal month.
+- **Returned references.** `ReferenceExport` copies arrays, maps, matrices and user-defined objects
+  from the request's state to the chart's. It remaps nested references as part of the same copy
+  (including inside tuples), so repeated references still point to one object and cycles survive.
+  Missing or unsupported handles, such as drawings, become `na` rather than being read in the
+  chart's state.
 - **Adding a read-only member.** Add a new array/map/matrix query to `READ_ONLY_MEMBERS`, or a
   slice will treat it as a write and replay more than needed.
 
@@ -497,7 +716,7 @@ functions and statements change), `reads.rs`, `locate.rs` (the blocks around a r
   every `"ns.member"` literal under `src/pine` in a closed namespace is registered or a known value
   (runtime ⊆ registry).
 - **Closed** namespace (`registry::CLOSED`): unregistered call is `PINE3053` error with "Did you
-  mean". **Value-closed** (`CLOSED_VALUES`): unknown variable read is `PINE3050`. Add a namespace only
+  mean". **Value-closed** (`CLOSED_VALUES`): unknown variable read is `PINE3050`. A builtin *function* read without a call (`plot(ta.sma)`, `x = nz`) is `PINE3050` too, in any namespace, open or closed, unless a value has that name (`ta.tr`, `time`): TradingView calls it an undeclared identifier (`name_check::is_function_read`). Add a namespace only
   when both guards pass and the Pine corpus is unchanged. `request` stays open (own `PINE9003`);
   `syminfo`, `strategy`, `runtime` stay open for values (Pine adds variables; `syminfo.cftc_code`
   failed the corpus). A false error on a working script is worse than a missed typo.
@@ -523,8 +742,8 @@ functions and statements change), `reads.rs`, `locate.rs` (the blocks around a r
     workloads both ways; user methods/types/aliases that must stay on the chain) and
     `PINE_CORPUS_DUAL=1` (every community script both ways). Bench with `tools/pine-bench.sh`:
     `many_ta`, `many_math`, `many_str`, `plots_and_drawings`, `containers`, `map_counting`.
-- **A `[]` on a call in a lazy operand runs the call on every bar** (`call_binding::hoist`, before
-  `bind` and `mark_shadowing`, libraries included). `cond ? ta.sma(close, 3)[1] : na`, the right side of
+- **A `[]` on a call in a lazy operand runs the call on every bar** (`call_binding::hoist`, after
+  `syntax::rename` and before `bind`, libraries included). `cond ? ta.sma(close, 3)[1] : na`, the right side of
   `and`/`or`, the arms of an `if`/`switch` used for a value and a `switch` condition after the first read
   the value the call has when it runs on every bar (TradingView: P09 S3, P10 C1-C3), while the call
   without `[]` keeps its own state. The call moves, unchanged and with its `site`, into a synthetic
@@ -552,7 +771,8 @@ functions and statements change), `reads.rs`, `locate.rs` (the blocks around a r
     counted: how often a function that holds a moved call is itself called. Counting a cost walks each function body once; calls resolved by name (a library's) can make a cycle that is not a recursion, so past `MAX_WALKS` bodies a function costs everything and its calls stay where they are. A script close to the
     budget can be pushed over it by what does move. A
     history only at a literal non-negative offset (`close[lag]` raises PINE4006 for a negative `lag` a
-    guard may keep out). A call that reads a name its statement declares stays.
+    guard may keep out). A call that reads a variable its statement declares or assigns stays; another
+    variable of the same name does not count.
   - Nothing moves out of a loop inside an arm or a `while` condition.
   - **Scope**: the script's own statements and the libraries it imports. A lazy `call[]` written
     directly inside a `request.*` expression is not moved (that expression runs on the requested

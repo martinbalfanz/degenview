@@ -3,12 +3,12 @@
 
 use std::collections::HashMap;
 
-use crate::model::Kline;
 use crate::pine::compiler::program::SymbolInfo;
 use crate::pine::compiler::{self, NoLibraries};
 use crate::pine::runtime::session::Session;
 use crate::pine::runtime::value::RuntimeValue;
 use crate::pine::syntax::token::Limits;
+use degenview_market_core::Kline;
 
 fn bars(count: usize) -> Vec<Kline> {
     (0..count)
@@ -177,7 +177,7 @@ fn windowed_statistics_follow_the_reference_formulas() {
     );
     close_to(&session, "alma", 104.685_673_600_238_26);
     close_to(&session, "nearest", 105.0);
-    close_to(&session, "linear", 104.6);
+    close_to(&session, "linear", 105.0);
     close_to(&session, "median", 103.0);
     // close 101…105: odd values 101, 103, 105 map to 2.0 (three of them), even ones to 1.0.
     close_to(&session, "common", 2.0);
@@ -318,6 +318,25 @@ fn strategy_settings_the_broker_ignores_are_warned_about() {
 }
 
 #[test]
+fn a_history_of_a_builtin_variable_reads_the_value_it_had_inside_a_request() {
+    // The request asks for the chart's own series, so each history read there is the chart's.
+    let session = run(
+        "prev_tr = ta.tr[1]\n\
+         prev_hlcc4 = hlcc4[1]\n\
+         prev_day = dayofweek[1]\n\
+         request_tr = request.security(syminfo.tickerid, \"1\", ta.tr[1])\n\
+         request_hlcc4 = request.security(syminfo.tickerid, \"1\", hlcc4[1])\n\
+         request_day = request.security(syminfo.tickerid, \"1\", dayofweek[1])",
+        6,
+    );
+    for name in ["tr", "hlcc4", "day"] {
+        let chart = value(&session, &format!("prev_{name}"));
+        assert_ne!(chart, RuntimeValue::Na, "{name} on the chart");
+        assert_eq!(value(&session, &format!("request_{name}")), chart, "{name}");
+    }
+}
+
+#[test]
 fn a_history_of_a_builtin_variable_reads_the_value_it_had() {
     // `bars()` rises by one a bar. Each of these is a builtin the engine computes rather than stores.
     let session = run(
@@ -439,6 +458,103 @@ fn a_parameter_may_reuse_a_builtin_function_name_with_a_warning() {
     assert_eq!(variable, ["PINE7006"]);
     let reserved = diagnostic_codes("plot = 1\nplot(close)");
     assert!(reserved.contains(&"CE10190".to_owned()), "{reserved:?}");
+}
+
+#[test]
+fn ta_supertrend_must_be_declared_as_a_tuple() {
+    let scalar = diagnostic_codes("st = ta.supertrend(3, 10)\nplot(st)");
+    assert!(scalar.contains(&"PINE3069".to_owned()), "{scalar:?}");
+    let tuple = diagnostic_codes("[line, direction] = ta.supertrend(3, 10)\nplot(line)");
+    assert!(tuple.is_empty(), "{tuple:?}");
+    // A script's own method of that name, called on an object called `ta`, is not the builtin.
+    let method = diagnostic_codes(
+        "type Probe\n    float value = 1.0\n\
+         method supertrend(Probe this, float factor, int length) => this.value * factor + length\n\
+         ta = Probe.new()\n\
+         st = ta.supertrend(3.0, 10)\n\
+         plot(st)",
+    );
+    assert!(!method.contains(&"PINE3069".to_owned()), "{method:?}");
+}
+
+/// Every form below is a compile error on TradingView (CE10123, CE10092, CE10163, CE10066 or
+/// CE10038, probed on a 5-minute BTCUSDT chart): a builtin that returns a tuple has no value of its
+/// own.
+#[test]
+fn a_tuple_builtin_cannot_stand_for_one_value() {
+    let one_value = [
+        "plot(ta.supertrend(3, 10))",
+        "x = ta.supertrend(3, 10)[0]\nplot(x)",
+        "float st = 0.0\nst := ta.supertrend(3, 10)\nplot(st)",
+        "x = ta.supertrend(3, 10) + 1\nplot(x)",
+        "plot(math.abs(ta.supertrend(3, 10)))",
+        "x = close > open ? ta.supertrend(3, 10) : 0.0\nplot(x)",
+        "var st = ta.supertrend(3, 10)\nplot(1)",
+        "float st = ta.supertrend(3, 10)\nplot(st)",
+        "m = ta.macd(close, 12, 26, 9)\nplot(close)",
+        "plot(ta.bb(close, 20, 2))",
+        "plot(ta.dmi(14, 14))",
+        "plot(ta.kc(close, 20, 1.5))",
+        // A function that returns the tuple is no different from the builtin.
+        "f() =>\n    ta.supertrend(3, 10)\nx = f()\nplot(1)",
+        "f() =>\n    ta.supertrend(3, 10)\nplot(f())",
+        // A user function's parameter and `array.from` take one value each.
+        "g(x) => x\nplot(g(ta.supertrend(3, 10)))",
+        "a = array.from(ta.supertrend(3, 10))\nplot(close)",
+        "t = [ta.supertrend(3, 10), 1]\nplot(close)",
+    ];
+    for body in one_value {
+        let codes = diagnostic_codes(body);
+        assert!(codes.contains(&"PINE3069".to_owned()), "{body}: {codes:?}");
+    }
+}
+
+#[test]
+fn a_tuple_declaration_names_every_value_of_a_tuple_builtin() {
+    let wrong = [
+        "[a, b, c] = ta.supertrend(3, 10)\nplot(a)",
+        "[a] = ta.supertrend(3, 10)\nplot(a)",
+        "[a, b] = ta.macd(close, 12, 26, 9)\nplot(a)",
+        "[a, b, c, d] = ta.bb(close, 20, 2)\nplot(a)",
+    ];
+    for body in wrong {
+        let codes = diagnostic_codes(body);
+        assert!(codes.contains(&"PINE3070".to_owned()), "{body}: {codes:?}");
+    }
+    let right = [
+        "[a, b] = ta.supertrend(3, 10)\nplot(a)\nplot(b)",
+        "[a, b, c] = ta.macd(close, 12, 26, 9)\nplot(a + b + c)",
+        "[_, upper, lower] = ta.bb(close, 20, 2)\nplot(upper - lower)",
+        "[a, b, c] = ta.dmi(14, 14)\nplot(a + b + c)",
+        "[a, b, c] = ta.kc(close, 20, 1.5)\nplot(a + b + c)",
+    ];
+    for body in right {
+        let codes = diagnostic_codes(body);
+        assert!(codes.is_empty(), "{body}: {codes:?}");
+    }
+}
+
+#[test]
+fn a_tuple_builtin_may_be_returned_and_requested() {
+    let allowed = [
+        // The expression `request.security` evaluates elsewhere, positional or named.
+        "[a, b] = request.security(syminfo.tickerid, \"5\", ta.supertrend(3, 10))\nplot(a + b)",
+        "[a, b] = request.security(syminfo.tickerid, \"5\", expression = ta.supertrend(3, 10))\nplot(a + b)",
+        // A function whose last statement is the tuple returns it.
+        "f() =>\n    ta.supertrend(3, 10)\n[a, b] = f()\nplot(a + b)",
+        "[a, b] = request.security_lower_tf(syminfo.tickerid, \"1\", ta.supertrend(3, 10))\nplot(close)",
+        // A statement on its own discards the tuple.
+        "ta.supertrend(3, 10)\nplot(close)",
+        // A block that ends in the tuple hands it to the declaration.
+        "[x, y] = if close > open\n    ta.supertrend(3, 10)\nelse\n    [1.0, 1]\nplot(x)",
+        "[x, y] = switch\n    close > open => ta.supertrend(3, 10)\n    => [1.0, 1]\nplot(x)",
+        "for i = 0 to 1\n    [a, b] = ta.supertrend(3, 10)\nplot(close)",
+        "f() =>\n    [a, b] = ta.supertrend(3, 10)\n    [a, b]\n[x, y] = f()\nplot(x)",
+    ];
+    for body in allowed {
+        let codes = diagnostic_codes(body);
+        assert!(codes.is_empty(), "{body}: {codes:?}");
+    }
 }
 
 #[test]
@@ -619,7 +735,7 @@ fn a_zone_the_table_lacks_is_warned_about() {
 }
 
 #[test]
-fn ratios_with_nothing_to_divide_are_na_not_nan() {
+fn ratios_with_nothing_to_divide_are_na_or_what_tradingview_gives() {
     // A flat market: no money flow in either direction, and a zero-width range.
     let session = run(
         "flat = 100.0\n\
@@ -628,7 +744,9 @@ fn ratios_with_nothing_to_divide_are_na_not_nan() {
          plain = ta.wpr(3)",
         5,
     );
-    assert_eq!(value(&session, "flow"), RuntimeValue::Na);
+    // No down flow is 100 whether or not there is an up flow (TradingView, probe P10).
+    assert_eq!(value(&session, "flow"), RuntimeValue::Float(100.0));
+    // A source sitting on a flat window repeats the previous %K, and there is none yet.
     assert_eq!(value(&session, "pos"), RuntimeValue::Na);
     // The bars themselves still span 4 points, so %R is defined.
     assert!(matches!(value(&session, "plain"), RuntimeValue::Float(_)));
@@ -1201,6 +1319,467 @@ fn the_history_of_a_local_in_a_block_carries_over_the_bars_the_block_did_not_run
     );
 }
 
+// MARK: `for [x, y] in` and names of outer variables
+//
+// Values measured on TradingView (2026-11-28). A name of a `for [x, y] in` reads the outer variable
+// when the nearest `=` declaration or loop variable of that name, parameters aside, is an `=`
+// declaration; the loop's own value otherwise.
+
+fn assert_values(session: &Session, expected: &[(&str, f64)]) {
+    for (name, number) in expected {
+        let found = value(session, name).number();
+        assert_eq!(found, Some(*number), "{name}");
+    }
+}
+
+#[test]
+fn a_pair_loop_name_of_a_declared_variable_reads_that_variable() {
+    let session = run(
+        "k = 7.0\nn = 8.0\na = 0.0\nfor [k, n] in array.from(1.0, 2.0)\n    a += k * 100 + n\n\
+         key = \"G\"\nval = 9.0\nsk = \"\"\nb = 0.0\nm = map.new<string, float>()\nm.put(\"x\", 1.0)\nm.put(\"y\", 2.0)\n\
+         for [key, val] in m\n    sk += key\n    b += val\n\
+         q = 3.0\nfd() =>\n    s = 0.0\n    for [i, q] in array.from(1.0, 2.0)\n        s += i * 100 + q\n    s\nd = fd()\n\
+         fe() =>\n    w = 50.0\n    s = 0.0\n    for [i, w] in array.from(1.0, 2.0)\n        s += w\n    s * 1000 + w\ne = fe()\n\
+         g = 0.0\nif bar_index >= 0\n    y = 60.0\n    if bar_index >= 0\n        for [i, y] in array.from(1.0, 2.0)\n            g += y\n\
+         var v = 4.0\nf = 0.0\nfor [i, v] in array.from(1.0, 2.0)\n    f += v\n\
+         pr() =>\n    [3.0, 4.0]\n[t1, t2] = pr()\nh = 0.0\nfor [t1, t2] in array.from(1.0, 2.0)\n    h += t1 * 100 + t2\n\
+         l = 0.0\nfor c = 0 to 0\n    z = 50.0\n    for [i, z] in array.from(1.0, 2.0)\n        l += z\n\
+         n2 = 3.0\nvv = 0.0\nfor [n2, w2] in array.from(10.0, 20.0)\n    vv += n2 * 1000 + w2\n\
+         after = k + val",
+        2,
+    );
+    assert_values(
+        &session,
+        &[
+            ("a", 1416.0),
+            ("b", 18.0),
+            ("d", 106.0),
+            ("e", 100_050.0),
+            ("g", 120.0),
+            ("f", 8.0),
+            ("h", 608.0),
+            ("l", 100.0),
+            ("vv", 6030.0),
+            // The loop wrote nothing into the variables it read.
+            ("after", 16.0),
+        ],
+    );
+    assert_eq!(value(&session, "sk"), RuntimeValue::String("GG".into()));
+}
+
+#[test]
+fn a_pair_loop_name_reads_the_loops_value_where_no_declared_variable_is_nearest() {
+    let session = run(
+        "ff(float z) =>\n    s = 0.0\n    for [i, z] in array.from(1.0, 2.0)\n        s += z\n    s\nf = ff(40.0)\n\
+         b = 0.0\nfor [i, close] in array.from(1.0, 2.0)\n    b += close\n\
+         early() =>\n    s = 0.0\n    for [i, late] in array.from(1.0, 2.0)\n        s += late\n    s\n\
+         r = 0.0\nfor [i, later] in array.from(1.0, 2.0)\n    r += later\nlate = 500.0\nlater = 900.0\nt = early()\n\
+         j = 700.0\nc = 0.0\nfor j = 5 to 5\n    for [i, j] in array.from(1.0, 2.0)\n        c += j\n\
+         x = 900.0\nd = 0.0\nfor x in array.from(30.0)\n    for [i, x] in array.from(1.0, 2.0)\n        d += x\n\
+         n = 8.0\nh = 0.0\nfor n in array.from(1.0, 2.0)\n    h += n",
+        2,
+    );
+    assert_values(
+        &session,
+        &[
+            ("f", 3.0),
+            ("b", 3.0),
+            ("r", 3.0),
+            ("t", 3.0),
+            ("c", 3.0),
+            ("d", 3.0),
+            ("h", 3.0),
+        ],
+    );
+}
+
+#[test]
+fn a_global_wins_over_a_parameter_for_a_pair_loop_name() {
+    let session = run(
+        "p = 500.0\nfa(float p) =>\n    s = 0.0\n    for [i, p] in array.from(1.0, 2.0)\n        s += p\n    s\na = fa(40.0)",
+        2,
+    );
+    assert_values(&session, &[("a", 1000.0)]);
+}
+
+#[test]
+fn a_pair_loop_name_reads_the_outer_variable_whatever_type_the_loop_holds() {
+    // TradingView: "G;G;", "5;5;", "2.5;2.5;" and "true;".
+    let session = run(
+        "name = \"G\"\na = \"\"\nfor [i, name] in array.from(1.0, 2.0)\n    a += str.tostring(name) + \";\"\n\
+         v = 5.0\nb = \"\"\nfor [i, v] in array.from(\"x\", \"y\")\n    b += str.tostring(v) + \";\"\n\
+         g = 2.5\nc = \"\"\nfor [i, g] in array.from(1, 2)\n    c += str.tostring(g) + \";\"\n\
+         flag = true\nd = \"\"\nfor [i, flag] in array.from(7.0)\n    d += str.tostring(flag) + \";\"",
+        2,
+    );
+    for (name, text) in [("a", "G;G;"), ("c", "2.5;2.5;"), ("d", "true;")] {
+        assert_eq!(
+            value(&session, name),
+            RuntimeValue::String(text.into()),
+            "{name}"
+        );
+    }
+    assert_eq!(value(&session, "b"), RuntimeValue::String("5;5;".into()));
+}
+
+#[test]
+fn a_pair_loop_name_is_type_checked_as_the_variable_it_reads() {
+    // TradingView refuses these at compile time: the name is the outer variable, whose type cannot
+    // do what the loop's element type could.
+    for body in [
+        "name = \"G\"\nx = 100.0\nfor [i, name] in array.from(1.0)\n    x += name * 2",
+        "name = \"G\"\ns = 0.0\nfor [i, name] in array.from(1.0)\n    s += name",
+        "f() =>\n    label = \"G\"\n    s = 0.0\n    for [i, label] in array.from(1.0)\n        s := s - label\n    s\nplot(f())",
+        "p = \"G\"\nf(float p) =>\n    s = 0.0\n    for [i, p] in array.from(1.0)\n        s := s - p\n    s\nplot(f(1.0))",
+    ] {
+        let source = format!("//@version=6\nindicator(\"T\")\n{body}\n");
+        let program = compiler::compile(&source, Limits::default(), &NoLibraries);
+        assert!(!program.is_valid(), "{body}");
+    }
+    // The outer variable's own members are there.
+    let session = run(
+        "lv = array.from(9.0, 8.0, 7.0)\nc = 0\nfor [i, lv] in array.from(1.0)\n    c += lv.size()",
+        2,
+    );
+    assert_eq!(value(&session, "c"), RuntimeValue::Int(3));
+}
+
+#[test]
+fn a_for_in_variable_cannot_be_assigned() {
+    // TradingView: CE10174 "Variable cannot be mutable".
+    for body in [
+        "s = 0.0\nfor v in array.from(1.0)\n    v := 2.0\n    s += v",
+        "s = 0.0\nfor [i, v] in array.from(1.0)\n    v += 2.0\n    s += v",
+        "g = 5.0\nfor [i, g] in array.from(1.0)\n    g += 1.0",
+        "s = 0.0\nfor [i, v] in array.from(1.0)\n    if true\n        i := 3",
+    ] {
+        let source = format!("//@version=6\nindicator(\"T\")\n{body}\n");
+        let program = compiler::compile(&source, Limits::default(), &NoLibraries);
+        assert!(
+            program
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("cannot be mutable")),
+            "{body}: {:?}",
+            program.diagnostics
+        );
+    }
+    // A variable a block declares under the loop variable's name is its own.
+    run(
+        "s = 0.0\nfor v in array.from(1.0)\n    if true\n        v = 2.0\n        v := 3.0\n        s += v",
+        1,
+    );
+}
+
+// MARK: Locals that share a name with something else (`syntax::rename`)
+
+#[test]
+fn a_function_locals_history_is_its_own_when_a_global_has_the_name() {
+    // The `u[1]` of the local is the local's last value (bar 2's 20.0), never the global's -99.0.
+    let session = run(
+        "u = -99.0\nf() =>\n    out = -1.0\n    if bar_index % 2 == 0\n        u = bar_index * 10.0\n        out := nz(u[1], -5.0)\n    out\n\
+         r = f()",
+        5,
+    );
+    assert_eq!(value(&session, "r"), RuntimeValue::Float(20.0));
+    assert_eq!(value(&session, "u"), RuntimeValue::Float(-99.0));
+}
+
+#[test]
+fn sibling_blocks_with_a_name_in_common_keep_a_history_each() {
+    // Block 1 runs on even bars, block 2 on odd ones (`a` and `b` start every bar at 0). Block 1's
+    // `x[1]` on bar 2 is what it left on bar 0 (101.0); block 2's on bar 3, what it left on bar 1
+    // (1010.0).
+    let body = "a = 0.0\nb = 0.0\n\
+                if bar_index % 2 == 0\n    x = close\n    a := nz(x[1], -1.0)\n\
+                if bar_index % 2 == 1\n    x = open * 10\n    b := nz(x[1], -1.0)";
+    assert_eq!(value(&run(body, 3), "a"), RuntimeValue::Float(101.0));
+    assert_eq!(value(&run(body, 4), "b"), RuntimeValue::Float(1010.0));
+}
+
+#[test]
+fn a_block_locals_history_is_not_the_globals_of_the_same_name() {
+    // On bar 4 the block local is 11.0 and was 10.0 on bar 3; the global is the close.
+    let session = run(
+        "x = close\nr = 0.0\nif bar_index > 1\n    x = 7.0 + bar_index\n    r := nz(x[1], -1.0)",
+        5,
+    );
+    assert_eq!(value(&session, "r"), RuntimeValue::Float(10.0));
+    assert_eq!(value(&session, "x"), RuntimeValue::Float(105.0));
+}
+
+#[test]
+fn another_variable_of_the_name_does_not_keep_a_call_off_the_bars_its_branch_skips() {
+    // The first arm reads the global `a`, the second declares an `a` of its own. The `[1]` of the
+    // call is the value it has on every bar: bar 3's close on bar 4, not bar 2's, the last bar
+    // that arm ran on.
+    let session = run(
+        "a = close\n\
+         r = switch\n    bar_index % 2 == 0 =>\n        math.abs(a)[1]\n    =>\n        a = 0.0\n        a",
+        5,
+    );
+    assert_eq!(value(&session, "r"), RuntimeValue::Float(104.0));
+}
+
+#[test]
+fn a_function_called_from_a_block_that_hides_a_global_reads_the_global() {
+    let session = run(
+        "x = 5.0\nf() =>\n    x * 2\nr = 0.0\nif close > 0\n    x = 1.0\n    r := f() + x",
+        3,
+    );
+    assert_eq!(value(&session, "r"), RuntimeValue::Float(11.0));
+}
+
+#[test]
+fn a_parameter_named_like_a_global_is_its_own_in_a_nested_call() {
+    let session = run(
+        "x = 3.0\nf(x) =>\n    x + 1\ng(y) =>\n    f(y * 2) + x\nr = g(1.0)",
+        2,
+    );
+    assert_eq!(value(&session, "r"), RuntimeValue::Float(6.0));
+}
+
+#[test]
+fn a_named_argument_finds_a_parameter_that_was_renamed() {
+    let session = run(
+        "len = 10\nf(len, shift) =>\n    len * 10 + shift\nr = f(shift = 2, len = 5)",
+        2,
+    );
+    assert_eq!(value(&session, "r"), RuntimeValue::Int(52));
+    assert_eq!(value(&session, "len"), RuntimeValue::Int(10));
+}
+
+#[test]
+fn a_var_in_a_functions_block_initializes_the_first_time_the_block_runs() {
+    // Measured on TradingView: the calls before the block first runs leave the variable
+    // undeclared, so the declaration still initializes it then. `var` and `varip` count on the
+    // odd bars (1, 3, 5); the array is made on bar 3 and holds that bar's value.
+    let session = run(
+        "f() =>\n    r = 0.0\n    if bar_index % 2 == 1\n        var float d = 6.0\n        d += 1\n        r := d\n    r\n\
+         g() =>\n    r = 0.0\n    if bar_index % 2 == 1\n        varip float d = 6.0\n        d += 1\n        r := d\n    r\n\
+         h() =>\n    r = 0.0\n    if bar_index >= 3\n        var array<float> a = array.from(bar_index * 100.0)\n        r := a.get(0)\n    r\n\
+         x = f()\ny = g()\nz = h()",
+        6,
+    );
+    assert_eq!(value(&session, "x"), RuntimeValue::Float(9.0));
+    assert_eq!(value(&session, "y"), RuntimeValue::Float(9.0));
+    assert_eq!(value(&session, "z"), RuntimeValue::Float(300.0));
+}
+
+#[test]
+fn each_call_site_initializes_a_blocks_var_on_its_own_first_run() {
+    let session = run(
+        "f(bool on) =>\n    r = -1\n    if on\n        var int n = bar_index\n        r := n\n    r\n\
+         late = f(bar_index >= 4)\nearly = f(bar_index >= 2)",
+        6,
+    );
+    assert_eq!(value(&session, "late"), RuntimeValue::Int(4));
+    assert_eq!(value(&session, "early"), RuntimeValue::Int(2));
+}
+
+#[test]
+fn a_library_functions_and_a_methods_late_block_initialize_their_var() {
+    struct Lib;
+    impl compiler::LibraryResolver for Lib {
+        fn source_for_library(&self, path: &str) -> Option<String> {
+            (path == "user/Late/1").then(|| {
+                "//@version=6\nlibrary(\"Late\")\nexport first() =>\n    r = -1\n    if bar_index >= 2\n        var int n = bar_index\n        r := n\n    r\n"
+                    .to_owned()
+            })
+        }
+    }
+    let source = "//@version=6\nindicator(\"T\")\nimport user/Late/1 as late\n\
+        method since(int from) =>\n    r = -1\n    if bar_index >= from\n        var int n = bar_index\n        r := n\n    r\n\
+        start = 3\na = late.first()\nb = start.since()\n";
+    let program = compiler::compile(source, Limits::default(), &Lib);
+    assert!(program.is_valid(), "{:?}", program.diagnostics);
+    let mut session = Session::new(
+        program,
+        HashMap::new(),
+        Limits::default(),
+        None,
+        SymbolInfo::default(),
+        None,
+        None,
+    );
+    session.evaluate(&bars(6)).expect("runs");
+    assert_eq!(value(&session, "a"), RuntimeValue::Int(2));
+    assert_eq!(value(&session, "b"), RuntimeValue::Int(3));
+}
+
+#[test]
+fn a_var_in_a_block_named_like_a_global_is_not_the_global() {
+    let session = run(
+        "var g = 0.0\nif close > 0\n    var g = 10.0\n    g += 1\nafter = g",
+        4,
+    );
+    assert_eq!(value(&session, "after"), RuntimeValue::Float(0.0));
+}
+
+#[test]
+fn a_loop_counter_named_like_a_global_leaves_the_global_alone() {
+    let session = run(
+        "i = 100\ntotal = 0\nfor i = 0 to 3\n    total += i\nafter = i",
+        2,
+    );
+    assert_eq!(value(&session, "total"), RuntimeValue::Int(6));
+    assert_eq!(value(&session, "after"), RuntimeValue::Int(100));
+}
+
+#[test]
+fn a_library_local_is_not_the_scripts_global_of_the_same_name() {
+    struct Lib;
+    impl compiler::LibraryResolver for Lib {
+        fn source_for_library(&self, path: &str) -> Option<String> {
+            (path == "user/Twice/1").then(|| {
+                "//@version=6\nlibrary(\"Twice\")\nexport twice(float y) =>\n    x = y * 2\n    x\n"
+                    .to_owned()
+            })
+        }
+    }
+    let source = "//@version=6\nindicator(\"T\")\nimport user/Twice/1 as t\nx = 100.0\ny = 7.0\nr = t.twice(3.0)\n";
+    let program = compiler::compile(source, Limits::default(), &Lib);
+    assert!(program.is_valid(), "{:?}", program.diagnostics);
+    let mut session = Session::new(
+        program,
+        HashMap::new(),
+        Limits::default(),
+        None,
+        SymbolInfo::default(),
+        None,
+        None,
+    );
+    session.evaluate(&bars(3)).expect("runs");
+    assert_eq!(value(&session, "r"), RuntimeValue::Float(6.0));
+    assert_eq!(value(&session, "x"), RuntimeValue::Float(100.0));
+    assert_eq!(value(&session, "y"), RuntimeValue::Float(7.0));
+}
+
+/// The message of the error `body` fails with at run time, under `limits`.
+fn failure_message(body: &str, limits: Limits) -> String {
+    let source = format!("//@version=6\nindicator(\"T\")\n{body}");
+    let program = compiler::compile(&source, limits, &NoLibraries);
+    assert!(program.is_valid(), "{:?}", program.diagnostics);
+    let mut session = Session::new(
+        program,
+        HashMap::new(),
+        limits,
+        None,
+        SymbolInfo::default(),
+        None,
+        None,
+    );
+    match session.evaluate(&bars(3)) {
+        Err(crate::pine::runtime::session::RunError::Script(diagnostic)) => diagnostic.message,
+        Ok(_) => panic!("expected a run-time error"),
+        Err(other) => panic!("expected a script error, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_message_names_a_renamed_local_as_the_script_does() {
+    // `b` in the function hides the global `b`, so the interpreter holds it as `b#…`. The call that
+    // runs out of depth on it names it as written. (The checker refuses a script whose calls could
+    // reach the other messages that hold a call's name.)
+    let message = failure_message(
+        "type B\n    float v = 1.0\nmethod area(B self) => self.v\nb = B.new()\n\
+         f() =>\n    b = B.new()\n    b.area()\nr = f()",
+        Limits {
+            call_depth: 1,
+            ..Limits::default()
+        },
+    );
+    assert!(!message.contains('#'), "{message}");
+    assert!(message.contains("b.area"), "{message}");
+}
+
+// MARK: A local that is called like a builtin's namespace
+
+/// A session over `body`, run over `count` bars with its logs on.
+fn run_logging(body: &str, count: usize) -> Session {
+    let source = format!("//@version=6\nindicator(\"T\")\n{body}");
+    let program = compiler::compile(&source, Limits::default(), &NoLibraries);
+    assert!(program.is_valid(), "{:?}", program.diagnostics);
+    let mut session = Session::new(
+        program,
+        HashMap::new(),
+        Limits::default(),
+        None,
+        SymbolInfo::default(),
+        None,
+        None,
+    );
+    session.logs.enable();
+    if let Err(error) = session.evaluate(&bars(count)) {
+        panic!("{error:?}");
+    }
+    session
+}
+
+#[test]
+fn a_call_of_a_builtin_works_where_a_local_is_called_like_its_namespace() {
+    let mut session = run_logging(
+        "log = 1.0\nf() =>\n    log = 2.0\n    log.info(\"hello\")\n    log\nr = f()",
+        2,
+    );
+    assert_eq!(value(&session, "r"), RuntimeValue::Float(2.0));
+    let messages: Vec<String> = session
+        .logs
+        .take()
+        .events
+        .into_iter()
+        .map(|event| event.message)
+        .collect();
+    assert_eq!(messages, ["hello", "hello"]);
+}
+
+#[test]
+fn a_request_replays_the_bars_it_skipped_where_a_local_is_called_request() {
+    // Both requests sit under a local `request`, so the interpreter holds that as `request#…`; the
+    // gated one runs on every second bar and must read what the ungated one does (it replays the
+    // chart bars it skipped, which only a script that calls `request.security` by its name does).
+    let body = "always = 0.0\ngated = 0.0\n\
+                if true\n    request = 1.0\n    always := request.security(syminfo.tickerid, timeframe.period, ta.sma(close, 3))\n\
+                if bar_index % 2 == 0\n    request = 2.0\n    gated := request.security(syminfo.tickerid, timeframe.period, ta.sma(close, 3))\n\
+                plot(always, \"always\")\nplot(gated, \"gated\")";
+    let always = plot_values(body, 12, "always");
+    let gated = plot_values(body, 12, "gated");
+    assert!(always.iter().flatten().count() > 6, "{always:?}");
+    for bar in (2..12).step_by(2) {
+        assert_eq!(gated[bar], always[bar], "bar {bar}");
+    }
+}
+
+#[test]
+fn a_named_constant_is_read_by_its_written_name_where_a_local_has_its_namespace() {
+    let session = run(
+        "color = 1\nf() =>\n    color = 2\n    color.red\nr = f()",
+        2,
+    );
+    assert_eq!(
+        value(&session, "r"),
+        RuntimeValue::Color(crate::pine::builtins::color("color.red").expect("a colour"))
+    );
+}
+
+#[test]
+fn a_field_of_a_local_wins_over_a_constant_of_the_same_spelling() {
+    let session = run(
+        "type P\n    int red = 7\ncolor = 1\nf() =>\n    color = P.new()\n    color.red\nr = f()",
+        2,
+    );
+    assert_eq!(value(&session, "r"), RuntimeValue::Int(7));
+}
+
+#[test]
+fn a_math_function_takes_a_local_called_math_as_its_argument() {
+    let session = run(
+        "math = 1.0\nf() =>\n    math = -2.0\n    math.abs(math)\nr = f()",
+        2,
+    );
+    assert_eq!(value(&session, "r"), RuntimeValue::Float(2.0));
+}
+
 /// The values of the plot titled `title` after `body` ran over `count` bars.
 fn plot_values(body: &str, count: usize, title: &str) -> Vec<Option<f64>> {
     let session = run(body, count);
@@ -1620,7 +2199,7 @@ fn a_counter_that_hides_an_enclosing_blocks_local_gives_it_back() {
 }
 
 #[test]
-fn a_for_in_whose_index_and_value_hide_globals_gives_both_back() {
+fn a_for_in_named_like_globals_reads_them_and_leaves_them() {
     let session = run(
         "k = 40\nv = 2.5\n\
          a = array.new_float()\n\
@@ -1631,10 +2210,134 @@ fn a_for_in_whose_index_and_value_hide_globals_gives_both_back() {
          lagged_k = k[1]",
         2,
     );
-    assert_eq!(value(&session, "sum"), RuntimeValue::Float(8.0));
+    // Three passes over the globals, 40 * 2.5 each, as TradingView runs it.
+    assert_eq!(value(&session, "sum"), RuntimeValue::Float(300.0));
     assert_eq!(value(&session, "after_k"), RuntimeValue::Int(40));
     assert_eq!(value(&session, "after_v"), RuntimeValue::Float(2.5));
     assert_eq!(value(&session, "lagged_k"), RuntimeValue::Int(40));
+}
+
+#[test]
+fn a_for_in_over_an_empty_map_does_not_enter_the_body() {
+    let session = run(
+        "var map<float, float> a = map.new<float, float>()\n\
+         visits = 0\n\
+         for [ext1, ext2] in a\n    visits += 1\n    continue\n",
+        2,
+    );
+    assert_eq!(value(&session, "visits"), RuntimeValue::Int(0));
+}
+
+#[test]
+fn a_for_in_reads_float_keys_and_current_values_in_insertion_order() {
+    let session = run(
+        "a = map.new<float, float>()\n\
+         a.put(3, 10)\n\
+         a.put(1.5, 20)\n\
+         a.put(3.0, 11)\n\
+         first_key = 0.0\n\
+         first_value = 0.0\n\
+         last_key = 0.0\n\
+         last_value = 0.0\n\
+         for [k, v] in a\n    if k == 3.0\n        first_key := k\n        first_value := v\n        a.put(1.5, 21)\n        continue\n    last_key := k\n    last_value := v\n\
+         size = a.size()\n\
+         key_from_copy = a.copy().keys().get(0)\n",
+        2,
+    );
+    assert_eq!(value(&session, "first_key"), RuntimeValue::Float(3.0));
+    assert_eq!(value(&session, "first_value"), RuntimeValue::Float(11.0));
+    assert_eq!(value(&session, "last_key"), RuntimeValue::Float(1.5));
+    assert_eq!(value(&session, "last_value"), RuntimeValue::Float(21.0));
+    assert_eq!(value(&session, "size"), RuntimeValue::Int(2));
+    assert_eq!(value(&session, "key_from_copy"), RuntimeValue::Float(3.0));
+}
+
+#[test]
+fn a_for_in_rejects_map_key_changes_through_an_alias_even_before_break() {
+    let program = compiler::compile(
+        "//@version=6\nindicator(\"T\")\n\
+         a = map.new<string, int>()\n\
+         a.put(\"first\", 1)\n\
+         alias = a\n\
+         for [k, v] in a\n    alias.remove(k)\n    alias.put(\"second\", v)\n    break\n",
+        Limits::default(),
+        &NoLibraries,
+    );
+    assert!(program.is_valid(), "{:?}", program.diagnostics);
+    let mut session = Session::new(
+        program,
+        HashMap::new(),
+        Limits::default(),
+        None,
+        SymbolInfo::default(),
+        None,
+        None,
+    );
+    let Err(crate::pine::runtime::session::RunError::Script(error)) = session.evaluate(&bars(1))
+    else {
+        panic!("changing keys in the iterated map must fail");
+    };
+    assert_eq!(error.code, "PINE4039");
+}
+
+/// The code of the runtime error a script ends in.
+fn runtime_error_code(body: &str) -> String {
+    let program = compiler::compile(
+        &format!("//@version=6\nindicator(\"T\")\n{body}"),
+        Limits::default(),
+        &NoLibraries,
+    );
+    assert!(program.is_valid(), "{:?}", program.diagnostics);
+    let mut session = Session::new(
+        program,
+        HashMap::new(),
+        Limits::default(),
+        None,
+        SymbolInfo::default(),
+        None,
+        None,
+    );
+    let Err(crate::pine::runtime::session::RunError::Script(error)) = session.evaluate(&bars(1))
+    else {
+        panic!("the script must fail: {body}");
+    };
+    error.code
+}
+
+#[test]
+fn a_typed_map_refuses_what_the_checker_could_not_see_it_was_given() {
+    // `keep` hides the type from the checker, so the map itself has to refuse it.
+    let keep = "keep(x) =>\n    x\n";
+    for write in [
+        "m.put(keep(\"a\"), 1.0)",
+        "m.put(1, keep(\"b\"))",
+        "m.put(keep(1.5), 1.0)",
+    ] {
+        let body = format!("{keep}m = map.new<int, float>()\n{write}\n");
+        assert_eq!(runtime_error_code(&body), "PINE4040", "{write}");
+    }
+    let body = format!(
+        "{keep}m = map.new<int, float>()\nm.put(1, 1.5)\nn = map.new<string, float>()\n\
+         n.put(\"a\", 1.0)\nm.put_all(keep(n))\n"
+    );
+    assert_eq!(runtime_error_code(&body), "PINE4040");
+}
+
+#[test]
+fn put_all_copies_every_pair_of_another_map() {
+    let session = run(
+        "m = map.new<string, float>()\n\
+         n = map.new<string, int>()\n\
+         n.put(\"a\", 1)\n\
+         n.put(\"b\", 2)\n\
+         m.put(\"a\", 0.5)\n\
+         m.put_all(n)\n\
+         size = m.size()\n\
+         a = m.get(\"a\")\n",
+        1,
+    );
+    assert_eq!(value(&session, "size"), RuntimeValue::Int(2));
+    assert_eq!(value(&session, "a"), RuntimeValue::Float(1.0));
 }
 
 #[test]
@@ -2417,10 +3120,10 @@ fn pivot_point_levels_come_back_as_an_array_in_the_documented_order() {
     close_to(&session, "running", (104.0 + 100.0 + 103.0) / 3.0);
 }
 
-#[test]
-fn an_unknown_pivot_type_stops_the_script() {
+/// The error a one-statement script stops with over two bars; panics when it runs.
+fn failure_of(statement: &str) -> String {
     let program = compiler::compile(
-        "//@version=6\nindicator(\"T\")\nlevels = ta.pivot_point_levels(\"Nope\", true)",
+        &format!("//@version=6\nindicator(\"T\")\n{statement}"),
         Limits::default(),
         &NoLibraries,
     );
@@ -2435,9 +3138,40 @@ fn an_unknown_pivot_type_stops_the_script() {
         None,
     );
     let Err(error) = session.evaluate(&bars(2)) else {
-        panic!("an unknown type must fail");
+        panic!("{statement} must fail");
     };
-    assert!(format!("{error:?}").contains("Traditional"), "{error:?}");
+    format!("{error:?}")
+}
+
+#[test]
+fn an_unknown_pivot_type_stops_the_script() {
+    let error = failure_of("levels = ta.pivot_point_levels(\"Nope\", true)");
+    assert!(error.contains("Traditional"), "{error}");
+}
+
+#[test]
+fn a_developing_woodie_pivot_stops_the_script() {
+    // TradingView: "If used together, the indicator will return a runtime error" (RE10128).
+    let error = failure_of("levels = ta.pivot_point_levels(\"Woodie\", bar_index == 1, true)");
+    assert!(
+        error.contains("RE10128") && error.contains("developing"),
+        "{error}"
+    );
+    let other = failure_of("levels = ta.pivot_point_levels(\"Woodie\", true, developing = true)");
+    assert!(other.contains("RE10128"), "{other}");
+}
+
+#[test]
+fn a_woodie_pivot_that_is_not_developing_runs() {
+    let session = run(
+        "levels = ta.pivot_point_levels(\"Woodie\", bar_index == 2)\n\
+         p = array.get(levels, 0)\n\
+         flagged = ta.pivot_point_levels(\"Woodie\", bar_index == 2, false)\n\
+         q = array.get(flagged, 0)",
+        3,
+    );
+    assert_eq!(value(&session, "p"), value(&session, "q"));
+    assert!(matches!(value(&session, "p"), RuntimeValue::Float(_)));
 }
 
 #[test]
@@ -3360,6 +4094,78 @@ fn an_active_the_settings_cannot_know_is_warned_about_and_stays_editable() {
     );
 }
 
+/// `indicator(scale = ...)` compiled and run over a few bars.
+fn with_scale(declaration: &str) -> (compiler::program::CompiledProgram, Session) {
+    let source = format!("//@version=6\nindicator(\"T\"{declaration})\nplot(close)\n");
+    let program = compiler::compile(&source, Limits::default(), &NoLibraries);
+    assert!(program.is_valid(), "{:?}", program.diagnostics);
+    let mut session = Session::new(
+        program.clone(),
+        HashMap::new(),
+        Limits::default(),
+        None,
+        SymbolInfo::default(),
+        None,
+        None,
+    );
+    session.evaluate(&bars(5)).expect("the script runs");
+    (program, session)
+}
+
+#[test]
+fn scale_none_is_honoured_and_the_other_scales_are_still_warned_about() {
+    let (program, session) = with_scale(", overlay = true, scale = scale.none");
+    assert!(
+        program.diagnostics.iter().all(|d| d.code != "PINE7001"),
+        "{:?}",
+        program.diagnostics
+    );
+    assert!(program.declaration.scale_none);
+    assert!(session.output().scale_none, "the output carries it");
+    for scale in ["scale.left", "scale.right"] {
+        let (program, session) = with_scale(&format!(", overlay = true, scale = {scale}"));
+        let warnings: Vec<_> = program
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "PINE7001")
+            .collect();
+        assert_eq!(warnings.len(), 1, "{scale}: {:?}", program.diagnostics);
+        assert!(
+            warnings[0].message.contains("scale"),
+            "{}",
+            warnings[0].message
+        );
+        assert!(!program.declaration.scale_none);
+        assert!(!session.output().scale_none);
+    }
+}
+
+#[test]
+fn scale_none_only_means_something_for_an_overlay() {
+    // A script with its own pane has its own axis already: the argument is warned about.
+    let (program, session) = with_scale(", scale = scale.none");
+    let warnings: Vec<_> = program
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "PINE7001")
+        .collect();
+    assert_eq!(warnings.len(), 1, "{:?}", program.diagnostics);
+    assert!(
+        warnings[0].message.contains("overlay"),
+        "{}",
+        warnings[0].message
+    );
+    assert!(!program.declaration.scale_none);
+    assert!(!session.output().scale_none);
+    let (program, session) = with_scale(", overlay = true");
+    assert!(!program.declaration.scale_none);
+    assert!(!session.output().scale_none);
+    // The order of the arguments does not matter.
+    let (program, _) = with_scale(", scale = scale.none, overlay = true");
+    assert!(program.declaration.scale_none);
+    assert!(program.diagnostics.iter().all(|d| d.code != "PINE7001"));
+}
+
 #[test]
 fn constants_fold_comparisons_logic_and_ternaries() {
     let session = run(
@@ -3484,4 +4290,168 @@ fn a_timeframe_change_in_a_loop_compares_every_run_with_the_previous_bar() {
         changes_counted("for i = 0 to 2\n    n += timeframe.change(\"5\") ? 1 : 0"),
         RuntimeValue::Int(9)
     );
+}
+
+/// TradingView keeps the opening time of the period the previous run fell in, by that run's own
+/// timeframe, and compares it with this run's (probes R6, R8): bars are a minute apart here.
+#[test]
+fn a_timeframe_that_changes_between_runs_compares_the_periods_each_run_found() {
+    // Even bars name 5-minute periods, odd bars 10-minute ones. The periods differ at bars 6 to 10
+    // and 16 to 19; comparing the previous bar under the current timeframe would count two.
+    assert_eq!(
+        changes_counted("n += timeframe.change(bar_index % 2 == 0 ? \"5\" : \"10\") ? 1 : 0"),
+        RuntimeValue::Int(9)
+    );
+}
+
+#[test]
+fn the_runs_of_a_bar_compare_with_what_the_last_run_of_the_previous_bar_found() {
+    // The previous bar's last run named a 10-minute period, which both runs of this bar compare with.
+    let session = run(
+        "var int five = 0\nvar int ten = 0\n\
+         for i = 0 to 1\n    changed = timeframe.change(i == 0 ? \"5\" : \"10\")\n    \
+         five += i == 0 and changed ? 1 : 0\n    ten += i == 1 and changed ? 1 : 0",
+        20,
+    );
+    assert_eq!(
+        value(&session, "five"),
+        RuntimeValue::Int(11),
+        "bars 5-10 and 15-19"
+    );
+    assert_eq!(value(&session, "ten"), RuntimeValue::Int(1), "bar 10");
+}
+
+#[test]
+fn an_empty_timeframe_is_the_charts_own() {
+    // TradingView, probe R8: `""` changes on every bar after the first run.
+    assert_eq!(
+        changes_counted("n += timeframe.change(\"\") ? 1 : 0"),
+        RuntimeValue::Int(19)
+    );
+}
+
+/// `body` over the regular-session 30-minute bars of 9, 10 and 11 November 2026 on a US stock.
+fn run_on_a_stock(body: &str) -> Session {
+    // 9 Nov 2026 14:30 UTC, the New York open.
+    let open = crate::pine::time::calendar::make(2026, 11, 9, 14, 30, 0, 0).unwrap();
+    run_over_sessions(open, &[0, 1, 2], body)
+}
+
+/// `body` over the 13 regular-session 30-minute bars of each of `days`, counted from the one whose
+/// session opens at `open`.
+fn run_over_sessions(open: i64, days: &[i64], body: &str) -> Session {
+    const MINUTE_MS: i64 = 60_000;
+    let data: Vec<Kline> = days
+        .iter()
+        .flat_map(|day| {
+            (0..13).map(move |bar| open + day * 1_440 * MINUTE_MS + bar * 30 * MINUTE_MS)
+        })
+        .zip(bars(13 * days.len()))
+        .map(|(open_time, bar)| Kline {
+            open_time,
+            close_time: open_time + 30 * MINUTE_MS,
+            ..bar
+        })
+        .collect();
+    let source = format!("//@version=6\nindicator(\"T\")\n{body}");
+    let program = compiler::compile(&source, Limits::default(), &NoLibraries);
+    assert!(program.is_valid(), "{:?}", program.diagnostics);
+    let symbol = SymbolInfo {
+        kind: "stock".to_owned(),
+        grid: degenview_market_core::market::bucket::Grid::UsEquities,
+        ..SymbolInfo::default()
+    };
+    let mut session = Session::new(
+        program,
+        HashMap::new(),
+        Limits::default(),
+        None,
+        symbol,
+        None,
+        None,
+    );
+    session.fixed_bar_seconds = Some(1_800.0);
+    session.evaluate(&data).expect("runs");
+    session
+}
+
+#[test]
+fn a_stocks_four_hour_periods_are_its_sessions() {
+    // 09:30 and 13:30 New York open a period each day, not the UTC clock's four hours (TradingView,
+    // probe R9: 35 over eighteen sessions).
+    let session = run_on_a_stock("var int n = 0\nn += timeframe.change(\"240\") ? 1 : 0");
+    assert_eq!(value(&session, "n"), RuntimeValue::Int(5));
+}
+
+#[test]
+fn a_stocks_day_opens_with_its_session() {
+    // The day and the session's first four hours both open at 09:30, so a call that names the day
+    // before noon and four hours after changes only at 13:30 and at the next open (probe R9).
+    let session = run_on_a_stock(
+        "var int n = 0\n\
+         n += timeframe.change(hour(time, \"America/New_York\") < 12 ? \"D\" : \"240\") ? 1 : 0",
+    );
+    assert_eq!(value(&session, "n"), RuntimeValue::Int(5));
+}
+
+#[test]
+fn after_a_holiday_a_stocks_week_begins_with_the_first_day_that_trades() {
+    // Monday 31 August to Friday 4 September 2026, then Tuesday 8 and Wednesday 9: the 7th is Labor
+    // Day. The call names the day before noon and the week after, and is counted from the 8th. On
+    // the 8th both periods open with that day's first bar, so noon is no change (TradingView,
+    // probe Q2).
+    let open = crate::pine::time::calendar::make(2026, 8, 31, 13, 30, 0, 0).unwrap();
+    let session = run_over_sessions(
+        open,
+        &[0, 1, 2, 3, 4, 8, 9],
+        "var int n = 0\n\
+         changed = timeframe.change(hour(time, \"America/New_York\") < 12 ? \"D\" : \"W\")\n\
+         n += dayofmonth >= 8 and month == 9 and changed ? 1 : 0",
+    );
+    // The open of the 8th, the open of the 9th and noon of the 9th.
+    assert_eq!(value(&session, "n"), RuntimeValue::Int(3));
+}
+
+#[test]
+fn a_local_named_like_an_import_alias_leaves_the_librarys_calls_alone() {
+    struct Lib;
+    impl compiler::LibraryResolver for Lib {
+        fn source_for_library(&self, path: &str) -> Option<String> {
+            (path == "user/Twice/1").then(|| {
+                "//@version=6\nlibrary(\"Twice\")\nexport twice(float y) =>\n    y * 2\n\
+                 export type P\n    float v = 1.0\n"
+                    .to_owned()
+            })
+        }
+    }
+    // `lib` is a local of two functions, so both are renamed.
+    let source = "//@version=6\nindicator(\"T\")\nimport user/Twice/1 as lib\n\
+                  f() =>\n    lib = 1.0\n    lib.twice(lib) + lib.P.new().v\n\
+                  g() =>\n    lib = 2.0\n    lib\n\
+                  r = f() + g()\n";
+    let program = compiler::compile(source, Limits::default(), &Lib);
+    assert!(program.is_valid(), "{:?}", program.diagnostics);
+    let mut session = Session::new(
+        program,
+        HashMap::new(),
+        Limits::default(),
+        None,
+        SymbolInfo::default(),
+        None,
+        None,
+    );
+    session.evaluate(&bars(3)).expect("runs");
+    assert_eq!(value(&session, "r"), RuntimeValue::Float(5.0));
+}
+
+#[test]
+fn a_parameter_named_like_a_type_leaves_its_constructor_alone() {
+    let session = run(
+        "type level\n    float p = 2.0\n\
+         f(level) =>\n    x = level.new()\n    x.p + level\n\
+         g(level) =>\n    level\n\
+         r = f(1.0) + g(2.0)",
+        2,
+    );
+    assert_eq!(value(&session, "r"), RuntimeValue::Float(5.0));
 }

@@ -13,6 +13,7 @@ Always read [Core guidance](docs/agent-guides/core.md), then every guide whose s
 | The symbol picker (⌘K, Add Chart and a watchlist's plus: markets, prediction markets, indices and portfolio cards), symbol search ranking, or how markets are named | [Symbol picker](docs/symbol-picker.md) |
 | Any UI: a new or restyled window, sheet, panel, card, sidebar, icon, menu, button, link or dialog | [UI style](docs/agent-guides/ui-style.md) |
 | Any user-facing text, interface languages, `tr!`, dates and times, translation catalogs (`.po`), or the language setting | [Localization](docs/localization.md) |
+| Adding or updating a language, translating `.po` catalogs, or reviewing a translation | [Translation](docs/agent-guides/translation.md) |
 | Chart rendering, price labels, chart types, canvas, templates, drawings, portfolio cards, or snapshots | [Charts](docs/agent-guides/charts.md) |
 | The cursor menu (Cross, Dot, Arrow, Demonstration, Eraser), the crosshair's parts, the pointer shape over a plot, or the values tooltip on long press | [Chart cursors](docs/chart-cursors.md) |
 | The Screenshot Studio, Select portion, snapshot compositions or backgrounds, or the camera menu | [Chart snapshots](docs/snapshots.md) |
@@ -40,6 +41,7 @@ Always read [Core guidance](docs/agent-guides/core.md), then every guide whose s
 | Proxies, VPN "system proxy", `HTTP(S)_PROXY`, building an HTTP agent, WebSocket connections, or Settings ▸ Network | [Network proxy](docs/network-proxy.md) |
 | Tabs, windows, workspaces, saved layouts, session state, or app-wide state | [Tabs and state](docs/agent-guides/tabs-state.md) |
 | MCP server, tools, permissions, or clients | [MCP](docs/agent-guides/mcp.md) |
+| Import from TradingView: its app's cache, layouts, drawings, watchlists and scripts, symbol matching | [TradingView import](docs/tradingview-import.md) |
 | Releases, signing, packaging, self-update, or update UI | [Releases and updates](docs/agent-guides/releases-updates.md) |
 | The changelog, `changes/` fragments, release notes, or the sheet an update opens | [Releases and updates](docs/agent-guides/releases-updates.md#release-notes-and-the-changelog) |
 | The Flatpak, Linux packaging, or the sandbox | [Flatpak](docs/flatpak.md) |
@@ -53,7 +55,8 @@ background; never skip one because the code looks self-explanatory.
 
 New or changed user-facing text is written with `tr!` / `tr_n!` / `tr_c!` (`crate::i18n`), never as a
 bare literal in a widget call, and never a sentence assembled from pieces. Existing literals move over
-directory by directory. Rules and the pseudo-locale for checking a screen:
+directory by directory. A new or reworded message is translated in every `assets/locales/*.po` in the
+same change; the tests fail otherwise. Rules and the pseudo-locale for checking a screen:
 [Localization](docs/localization.md).
 
 ## Never blue
@@ -117,7 +120,10 @@ Nothing reaches a release that was not reviewed, pinned and built from a signed 
 When touching `.github/`, `tools/`, `packaging/`, `build.rs`, `Cargo.toml`/`Cargo.lock` or the
 updater (`src/service/update/`): pin every `uses:` to a commit,
 keep job permissions minimal, never run third-party code on a macOS release job after the signing
-certificate is imported, use `--locked`, add no git or non-crates.io dependency, keep
+certificate is imported, use `--locked`, add no git or non-crates.io dependency (the two workspace crates, `degenview-market-core` and
+`degenview-market`, are path dependencies with `publish = false`; the dependencies they share
+with the app go through `[workspace.dependencies]`, and `degenview-market-core` takes no network,
+async, drawing or i18n crate: `layout_tests.rs` lists what each may name), keep
 `cargo deny check` clean. No `[patch]` and no vendored copy: `eframe` is our own crate
 `degenview-eframe` on crates.io (eframe 0.36.2 plus a Wayland fix, repository `degenview/eframe`),
 pinned like `degenview-brokers`; go back to upstream `eframe` once egui ships the fix. Never ask for,
@@ -152,21 +158,32 @@ version is a fresh tag.
 The Pine corpus test (`src/pine/tests/corpus.rs`, ~295 community scripts) is most of the ~5 min
 unit-test wall-clock, so it sits behind the `corpus` cargo feature, off by default:
 
-- `cargo test` — fast suite, corpus excluded.
+- `cargo test` — fast suite, corpus excluded. The repository is a Cargo workspace (the app, and
+  `crates/market-core` and `crates/market`), and `default-members` lists all three, so this runs every
+  package's tests without `--workspace`. Add `-p degenview-market` (or `-p degenview-market-core`,
+  `-p degenview`) to run one alone; the venues' tests build and run without the app. CI passes
+  `--workspace` explicitly, so it does not depend on the default.
 - `cargo test --features corpus` — full suite including the Pine corpus.
+- Live market tests need the app's network and are the app's: `cargo test -p degenview --lib
+  service::wiring::live_tests -- --ignored` ([Market data](docs/agent-guides/market-data.md)).
 
-Iterating on one change: the library is a single crate, so with incremental compilation off (the
-default here, for disk) every edit recompiles all of it: 5+ min on a loaded machine. In the one
-worktree you are iterating in, run `CARGO_INCREMENTAL=1 cargo test --lib <filter>`: the same edit
-rebuilt in about 2 min (measured on a loaded machine; the first build is slower). Use `cargo check`
-while you only need the compiler's answer, and trim the caches when done
-(`tools/clean-worktrees.sh --trim-incremental`).
+Iterating on one change: the app's library (`degenview`) is a single crate, so with incremental
+compilation off (the default here, for disk) every edit to it recompiles all of it: 5+ min on a
+loaded machine. In the one worktree you are iterating in, run
+`CARGO_INCREMENTAL=1 cargo test -p degenview --lib <filter>`: the same edit rebuilt in about 2 min
+(measured on a loaded machine; the first build is slower). The market crates are small and build
+alone in seconds (`cargo test -p degenview-market`); an edit to them recompiles the app too, since
+it depends on them. Use `cargo check` while you only need the compiler's answer, and trim the
+caches when done (`tools/clean-worktrees.sh --trim-incremental`).
 
 ## Worktrees and build space
 
 Each worktree builds into its own `target/` (5 GB fresh, growing every rebuild; cargo never deletes
 old output). Finished worktrees are where the disk goes.
 
+- On macOS, create worktrees with `git cow add`, not `git worktree add`: instead of
+  `git worktree add -b branch-name ../worktree-name`, run
+  `git cow add -b branch-name ../worktree-name`.
 - One worktree per branch, beside the main checkout, building into `target/` or a `target-*`
   directory (both ignored). Never share one `CARGO_TARGET_DIR` between worktrees: concurrent builds
   block on its lock and overwrite each other's `target/debug/degenview`.
@@ -199,6 +216,7 @@ old output). Finished worktrees are where the disk goes.
 - [Drawing tools](docs/drawing-tools.md) — tools, geometry, verified vs inferred behavior, limits.
 - [Pine execution-model audit](docs/reviews/pine-execution-model-audit.md) — engine vs TradingView's execution model: findings, stacked fixes, what is deferred.
 - [Pine Logs](docs/pine-logs.md) — `log.*()` messages: sink, limits, batches, TradingView verification.
+- [`ta.*` against TradingView](docs/pine-ta-parity.md) — the true-range family: what is compared, what still differs (conditional `ta.supertrend`, `ta.sar`), how to probe.
 - [Portfolio cards](docs/portfolio-cards.md) — card design, known gaps.
 - [New-tab page](docs/new-tab-page.md) — the blank tab: search launcher, tabs, sparklines, animated backdrop.
 - [README hero GIF](tools/readme-gif/README.md): how the animated picture is recorded from the real app, and when to retake it.
@@ -217,4 +235,5 @@ old output). Finished worktrees are where the disk goes.
   [Pine debugger](docs/pine-debugger.md), [Pine profiler](docs/pine-profiler.md),
   [Editor themes](docs/editor-themes.md), [User-defined methods](docs/pine-user-methods.md),
   [Pine volume footprints](docs/pine-footprint.md), [AI assistant](docs/ai-assistant.md),
-  [Portfolio page](docs/portfolio-page.md), [Network proxy](docs/network-proxy.md).
+  [Portfolio page](docs/portfolio-page.md), [Network proxy](docs/network-proxy.md),
+  [TradingView import](docs/tradingview-import.md).

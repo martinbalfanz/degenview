@@ -27,15 +27,20 @@ pub(super) struct View {
     pub(super) lead: f32,
     /// The free slots kept past the newest bar.
     pub(super) reserved: usize,
+    /// The script bars on screen: what every script value range is fitted to.
+    pub(super) visible: VisibleBars,
 }
 
-/// What frames a view besides the data: the bars and prices the viewer chose, and how far the
-/// overlay scripts reach past them. The live chart frames itself ([`ChartCard::framing`]); a
+/// What frames a view besides the data: the bars and prices the viewer chose, the free slots
+/// past the newest bar and how far the overlay scripts reach. The live chart frames itself ([`ChartCard::framing`]); a
 /// snapshot may be framed otherwise without touching the card.
 #[derive(Clone, Copy)]
 pub(super) struct Framing<'a> {
     pub(super) viewport: &'a ChartViewport,
     pub(super) extent: &'a OverlayExtent,
+    /// The free slots past the newest bar. The viewport's offset counts from them, so a
+    /// snapshot framed against a view's slots keeps them whatever it leaves out.
+    pub(super) reserved: usize,
 }
 
 /// Where a view's bars and prices lie on its plot, in points: what a rectangle drawn over the
@@ -106,7 +111,8 @@ impl ViewGeometry {
 
     /// The view as the Studio reframes it: where it starts, how many slots it spans across the
     /// plot, the prices it shows and the plot's size. Drawing the chart with
-    /// `Framing::default().viewport(&base, plot)` shows what this shows.
+    /// `Framing::default().viewport(&base, plot)`, drawn with
+    /// [`SnapshotFrame::exactly`](super::SnapshotFrame::exactly), shows what this shows.
     pub fn framing_base(&self) -> Base {
         let slots = f64::from(self.plot.width() / self.slot_width);
         let first = self.start as f64 - f64::from(self.lead);
@@ -123,9 +129,10 @@ impl ViewGeometry {
 
     /// The viewport that shows exactly what `selection` (a rectangle on the plot) covers: the bars
     /// across it, however few, and the prices between its edges as a manual range (autoscale when
-    /// it is too flat to choose any). Reads, never changes, the chart it was measured on.
+    /// it is too flat to choose any). Reads, never changes, the chart it was measured on. It
+    /// reserves no slots: draw it with [`SnapshotFrame::exactly`](super::SnapshotFrame::exactly).
     pub fn viewport_for(&self, selection: &Selection) -> Option<ChartViewport> {
-        let horizontal = zoom::portion(selection, self.slots(), self.total, self.reserved)?;
+        let horizontal = zoom::portion(selection, self.slots(), self.total)?;
         Some(ChartViewport {
             horizontal,
             vertical: VerticalViewport {
@@ -141,7 +148,7 @@ impl View {
         &self,
         bars: &[Kline],
         plot: Rect,
-        preview: crate::model::market::yahoo_preview::Preview,
+        preview: crate::model::yahoo::preview::Preview,
     ) -> Option<usize> {
         preview_index(
             &bars[self.start..self.end],
@@ -159,7 +166,7 @@ impl View {
         &self,
         bars: &'a [Kline],
         plot: Rect,
-        preview: Option<crate::model::market::yahoo_preview::Preview>,
+        preview: Option<crate::model::yahoo::preview::Preview>,
     ) -> crate::model::chart::sync::TimeAxis<'a> {
         if let Some(preview) = preview
             && self.preview_index(bars, plot, preview) == Some(self.end - self.start)
@@ -218,7 +225,7 @@ fn preview_index(
     plot: Rect,
     width: f32,
     lead: f32,
-    preview: crate::model::market::yahoo_preview::Preview,
+    preview: crate::model::yahoo::preview::Preview,
 ) -> Option<usize> {
     if !at_end || !width.is_finite() || width <= 0.0 || !lead.is_finite() {
         return None;
@@ -242,7 +249,7 @@ fn preview_window(
     bars: &[Kline],
     horizontal: HorizontalViewport,
     reserved: usize,
-    preview: Option<crate::model::market::yahoo_preview::Preview>,
+    preview: Option<crate::model::yahoo::preview::Preview>,
 ) -> Window {
     let len = bars.len();
     let window =
@@ -291,6 +298,7 @@ impl ChartCard {
         Framing {
             viewport: &self.viewport,
             extent: &self.script_extent,
+            reserved: self.reserved_slots(),
         }
     }
 
@@ -322,13 +330,13 @@ impl ChartCard {
         (plot, top_inset): (Rect, f32),
         mode: PriceScaleMode,
         chart_type: ChartType,
-        preview: Option<crate::model::market::yahoo_preview::Preview>,
-        levels: crate::model::market::yahoo_preview::SessionLevels,
+        preview: Option<crate::model::yahoo::preview::Preview>,
+        levels: crate::model::yahoo::preview::SessionLevels,
     ) -> Option<View> {
         let window = preview_window(
             candles,
             framing.viewport.horizontal,
-            self.reserved_slots_with(framing.extent),
+            framing.reserved,
             preview,
         );
         let (start, end) = (window.start, window.end);
@@ -411,7 +419,8 @@ impl ChartCard {
             },
             slot_width: self.slot_width(framing, plot),
             lead: window.lead,
-            reserved: self.reserved_slots_with(framing.extent),
+            reserved: framing.reserved,
+            visible: VisibleBars::from_window(window, candles.len()),
         })
     }
 
@@ -430,7 +439,7 @@ impl ChartCard {
             len,
             framing.viewport.horizontal.visible,
             framing.viewport.horizontal.right_offset,
-            self.reserved_slots_with(framing.extent),
+            framing.reserved,
         )
     }
 
@@ -479,9 +488,7 @@ impl ChartCard {
     /// The width of one candle slot: the plot shared by the visible candles and the free slots an
     /// overlay script reserves past the last one.
     pub(super) fn slot_width(&self, framing: Framing, plot: Rect) -> f32 {
-        plot.width()
-            / (framing.viewport.horizontal.visible + self.reserved_slots_with(framing.extent))
-                as f32
+        plot.width() / (framing.viewport.horizontal.visible + framing.reserved) as f32
     }
 
     /// Back to the newest bars at the natural scale, autoscale on.
@@ -522,7 +529,7 @@ impl ChartCard {
 #[cfg(test)]
 #[test]
 fn yahoo_preview_slot_requires_visible_space_but_allows_session_gaps() {
-    use crate::model::market::yahoo_preview::Preview;
+    use crate::model::yahoo::preview::Preview;
     let rest = Kline {
         open_time: 0,
         close_time: 299_999,
@@ -568,7 +575,7 @@ fn yahoo_preview_slot_requires_visible_space_but_allows_session_gaps() {
 #[cfg(test)]
 #[test]
 fn yahoo_zero_margin_preview_reserves_one_slot_only_at_live_edge() {
-    use crate::model::market::yahoo_preview::Preview;
+    use crate::model::yahoo::preview::Preview;
     let bars: Vec<_> = (0..30)
         .map(|i| Kline {
             open_time: i * 300_000,

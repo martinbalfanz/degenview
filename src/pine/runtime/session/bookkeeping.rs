@@ -6,12 +6,12 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use super::{INTERNAL_PREFIX, IntrabarObject, RunError, STRATEGY_SERIES, Session};
-use crate::model::Kline;
 use crate::pine::runtime::fast_hash::FastMap;
 use crate::pine::runtime::types::RuntimeContext;
 use crate::pine::runtime::value::{RefKind, RuntimeValue};
 use crate::pine::strategy::builtins;
 use crate::pine::{Diagnostic, DiagnosticCategory, SourceRange};
+use degenview_market_core::Kline;
 
 impl Session {
     /// Keeps what a `varip` variable points at, the `varip` fields of every object, and everything
@@ -122,7 +122,7 @@ impl Session {
 
     /// The value of each builtin variable the script reads a history of, as this bar left it. A name
     /// the script declares itself is a variable and is recorded with the others.
-    pub(super) fn read_history_builtins(
+    pub(crate) fn read_history_builtins(
         &mut self,
         context: &mut RuntimeContext,
     ) -> Vec<(String, RuntimeValue)> {

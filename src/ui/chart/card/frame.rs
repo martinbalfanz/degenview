@@ -16,13 +16,14 @@ use crate::ui::pine::chart_render::{hover_targets_in_order, target_at};
 /// A script's output, how it is ordered against the chart, and the instance it belongs to.
 pub(super) type Placed = (Arc<VisualOutput>, VisualOrder, u64);
 
-/// A script with its own pane may send some of its visuals to the main chart (`force_overlay`):
-/// they become an overlay output of their own, in the script's place.
+/// A script with a scale of its own (its pane, or `scale.none`) may send some of its visuals to
+/// the main chart (`force_overlay`): they become an output of their own on the price scale, in the
+/// script's place.
 pub(super) fn split_forced_overlays(placed: Vec<Placed>, line: bool) -> Vec<Placed> {
     placed
         .into_iter()
         .flat_map(|(output, order, id)| {
-            if !line && !output.overlay && output.has_forced_overlay() {
+            if !line && !output.on_price_scale() && output.has_forced_overlay() {
                 let (pane, forced) = output.split_forced_overlay();
                 vec![(Arc::new(pane), order, id), (Arc::new(forced), order, id)]
             } else {
@@ -46,9 +47,12 @@ pub(super) struct FrameData<'a> {
     pub constructed: Option<&'a ConstructedSeries>,
     pub outputs: &'a [Placed],
     pub indicators: &'a IndicatorConfig,
+    /// The time the forming bar has left, resolved once for the frame (a snapshot's is the one
+    /// it was taken with). `None` when there is nothing to promise.
+    pub countdown: Option<Countdown>,
     /// Render-only, absent from replay and snapshots.
-    pub preview: Option<crate::model::market::yahoo_preview::Preview>,
-    pub session_levels: crate::model::market::yahoo_preview::SessionLevels,
+    pub preview: Option<crate::model::yahoo::preview::Preview>,
+    pub session_levels: crate::model::yahoo::preview::SessionLevels,
 }
 
 impl FrameData<'_> {
@@ -254,6 +258,26 @@ impl ChartCard {
                     .x
             };
             let mut widest = 0.0f32;
+            // The countdown's width comes from what the chart could show, not from what it shows
+            // now, so the axis keeps its width as the digits change and as the countdown comes
+            // and goes with the connection.
+            if let Some(timeframe) = self
+                .timeframe
+                .filter(|_| style.bar_countdown && countdown::eligible(chart_type, data.source))
+            {
+                for text in countdown::widest_texts(timeframe) {
+                    widest = widest.max(
+                        price_text::PriceText::new(
+                            painter,
+                            &text,
+                            style.price_font(),
+                            style.text_color,
+                        )
+                        .size()
+                        .x,
+                    );
+                }
+            }
             if let Some(view) = self.view_with_preview(
                 framing,
                 bars,
@@ -287,10 +311,9 @@ impl ChartCard {
                 for text in self.overlay_tag_texts(bars, &view, chart_type) {
                     widest = widest.max(measure(&text));
                 }
-                let shown = view.end - view.start;
                 for (pane_rect, (_, pine)) in pane_rects.iter().zip(&pane_outputs) {
                     let height = (pane_rect.height() - 16.0).max(0.0);
-                    for (_, label) in pane_labels(pine, shown, height, style) {
+                    for (_, label) in pane_labels(pine, view.visible, height, style) {
                         widest = widest.max(measure(&label));
                     }
                 }
@@ -382,13 +405,31 @@ impl ChartCard {
             |index: usize| plot.left() + slot_width * (index as f32 + 0.5) + slot_width * lead;
         let x_for_index =
             |index: i64| plot.left() + slot_width * (index as f32 + 0.5) + slot_width * lead;
-        let y_for = |price: f64| scale.y(price);
         // Bars lying after the last one shown: the scripts' series are indexed from the end.
         let tail = bars.len() - view.end;
+        // An overlay on `scale.none` maps its values on a hidden scale of its own; every other
+        // overlay reads the price scale.
+        let own_scales: Vec<Option<PriceScale>> = layout
+            .overlay_outputs
+            .iter()
+            .map(|(pine, _)| {
+                pine.scale_none
+                    .then(|| own_scale(pine, view.visible, self.appearance.canvas.margins, scale))
+            })
+            .collect();
+        let y_fors: Vec<_> = own_scales
+            .iter()
+            .map(|own| {
+                let scale = own.as_ref().unwrap_or(scale);
+                move |price: f64| scale.y(price)
+            })
+            .collect();
+        let price_y = |price: f64| scale.y(price);
         let pine_layers: Vec<(PineLayer, bool)> = layout
             .overlay_outputs
             .iter()
-            .map(|(pine, order)| {
+            .zip(&y_fors)
+            .map(|((pine, order), y_for)| {
                 (
                     PineLayer {
                         pine,
@@ -398,7 +439,8 @@ impl ChartCard {
                         plot,
                         slot_width,
                         x_for_index: &x_for_index,
-                        y_for: &y_for,
+                        y_for,
+                        price_y: &price_y,
                     },
                     order.behind(pine.behind_chart),
                 )
@@ -426,7 +468,7 @@ impl ChartCard {
         // Do not shade constructed bars or regular-only UTC buckets.
         if data.constructed.is_none()
             && let Some(tf) = self.timeframe
-            && crate::model::market::yahoo_session::extended_candles(data.source, data.symbol, tf)
+            && crate::model::yahoo::session::extended_candles(data.source, data.symbol, tf)
         {
             self.draw_yahoo_session_background(
                 &main_painter,
@@ -462,7 +504,7 @@ impl ChartCard {
                 None => data.source.display_name().to_owned(),
             };
             if self.timeframe.is_some_and(|tf| {
-                crate::model::market::yahoo_session::extended_candles(data.source, data.symbol, tf)
+                crate::model::yahoo::session::extended_candles(data.source, data.symbol, tf)
             }) {
                 subtitle.push_str(&format!(" · {}", tr!("Extended hours")));
             }
@@ -608,7 +650,7 @@ impl ChartCard {
             && !levels
                 .extended
                 .is_some_and(|(_, price)| ordinary_price == Some(price));
-        if draw_default {
+        let last_price_tag = if draw_default {
             self.draw_last_price(
                 &main_painter,
                 plot,
@@ -616,9 +658,12 @@ impl ChartCard {
                 scale,
                 tag_candles.as_deref().unwrap_or(candles),
                 shown_synthetic.and_then(|_| bars.last()),
+                data.countdown.filter(|_| style.bar_countdown),
                 style,
-            );
-        }
+            )
+        } else {
+            None
+        };
         let main_tag_y = regular
             .map(|quote| scale.y(quote.price))
             .or_else(|| preview.map(|(bar, _)| scale.y(bar.close)))
@@ -642,7 +687,7 @@ impl ChartCard {
             &overlay_frame,
             view,
             style,
-            main_tag_y,
+            last_price_tag,
         );
         self.draw_yahoo_session_levels(
             &main_painter,
@@ -683,7 +728,7 @@ impl ChartCard {
                     plot,
                     pine,
                     shown,
-                    tail,
+                    view.visible,
                     slot_width,
                     &x_for_index,
                     style,

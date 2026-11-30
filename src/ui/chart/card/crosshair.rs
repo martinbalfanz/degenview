@@ -188,7 +188,7 @@ impl ChartCard {
         rect: Rect,
         x: f32,
         style: &CanvasStyle,
-        preview: crate::model::market::yahoo_preview::Preview,
+        preview: crate::model::yahoo::preview::Preview,
         frozen: bool,
         main_visible: bool,
     ) {

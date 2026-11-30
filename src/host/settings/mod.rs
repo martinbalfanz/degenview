@@ -40,6 +40,8 @@ pub enum SettingsHostAction {
     Mcp(crate::model::mcp::McpAction),
     /// The About page installed an update; quit so the helper can reopen the app.
     QuitForUpdate,
+    /// Quit and open the app again, for a choice that only applies at startup (the language).
+    Restart,
 }
 
 /// What the Storage page's background work reports back, on the UI thread's next frame.
@@ -68,6 +70,9 @@ pub struct SettingsHost {
     editor_themes: crate::host::editor_theme::EditorThemeHost,
     /// How chart tabs name themselves, which the Appearance page edits.
     tab_titles: crate::host::tab::title::TabTitleHost,
+    /// The language chosen in this run, which the next start puts in use. `None` until one is
+    /// chosen: the saved choice is then the one in use.
+    language: Option<crate::i18n::Preference>,
     /// The saved assistant settings, read from the store when Settings first needs them.
     ai_prefs: Option<AiPrefs>,
     ai_prefs_read_at: Option<std::time::Instant>,
@@ -110,6 +115,12 @@ impl SettingsHost {
     /// Opens Settings on the Alpaca page (the Pine Studio's "Open Settings").
     pub fn open_alpaca(&mut self) {
         self.state.section = crate::ui::settings::window::SettingsSection::Alpaca;
+        self.open = true;
+    }
+
+    /// Opens Settings on the Oanda page (the symbol picker's "Set up Oanda" notice).
+    pub fn open_oanda(&mut self) {
+        self.state.section = crate::ui::settings::window::SettingsSection::Oanda;
         self.open = true;
     }
 
@@ -221,9 +232,10 @@ impl SettingsHost {
             trading_hub,
             editor_themes: &self.editor_themes,
             yahoo_extended_hours: store
-                .setting(crate::model::market::yahoo_session::SETTINGS_KEY)
+                .setting(crate::model::yahoo::session::SETTINGS_KEY)
                 .unwrap_or(false),
             tab_title_style: self.tab_titles.style(),
+            language: self.language.unwrap_or_else(crate::i18n::preference),
             now_ms,
         };
         for action in view(&mut self.state, &input) {
@@ -258,12 +270,11 @@ impl SettingsHost {
                 }
                 SettingsAction::SetYahooExtendedHours(enabled) => {
                     self.state.yahoo_status = Some(
-                        match store.set_setting(
-                            crate::model::market::yahoo_session::SETTINGS_KEY,
-                            &enabled,
-                        ) {
+                        match store
+                            .set_setting(crate::model::yahoo::session::SETTINGS_KEY, &enabled)
+                        {
                             Ok(()) => {
-                                crate::model::market::yahoo_session::apply_saved(enabled);
+                                crate::model::yahoo::session::apply_saved(enabled);
                                 ctx.request_repaint_of(egui::ViewportId::ROOT);
                                 ctx.request_repaint();
                                 StatusMessage::ok(tr!("Yahoo preference saved."))
@@ -284,9 +295,17 @@ impl SettingsHost {
                     let _ = self.tab_titles.set(Some(store), style);
                 }
                 SettingsAction::SetLanguage(preference) => {
-                    // Applied in memory even when the save fails, like the theme.
-                    let _ = crate::host::language::choose(store, preference);
+                    // Taken as the choice even when the save fails, so the card offers the restart
+                    // for what was picked.
+                    self.language = Some(preference);
+                    let _ = crate::host::language::save(store, preference);
                 }
+                SettingsAction::SetChartTimezone(tz) => {
+                    // Applied in memory even when the save fails, like the theme and language.
+                    crate::model::timezone::set_active_timezone(tz);
+                    let _ = store.set_chart_timezone(tz);
+                }
+                SettingsAction::Restart => out.push(SettingsHostAction::Restart),
                 SettingsAction::UpdateNotifications(settings) => {
                     out.push(SettingsHostAction::UpdateNotifications(settings));
                 }
@@ -409,7 +428,7 @@ impl SettingsHost {
                         Some(provider),
                         result.map(|()| {
                             Some(if secrets.is_empty() {
-                                StatusMessage::ok("Saved")
+                                StatusMessage::saved()
                             } else {
                                 StatusMessage::saved_securely()
                             })
@@ -420,7 +439,7 @@ impl SettingsHost {
                     Some(provider),
                     self.snapshots
                         .remove_secret(provider, field)
-                        .map(|()| Some(StatusMessage::ok("Removed"))),
+                        .map(|()| Some(StatusMessage::removed())),
                 ),
                 SnapshotsAction::IncludeTrading(include) => (
                     None,
@@ -565,7 +584,12 @@ impl SettingsHost {
             self.secrets.set_secret(target_id, &result.secret)
         };
         match secret_written {
-            Ok(()) => self.state.webhooks.save_succeeded(),
+            Ok(()) => {
+                // A test, in flight or finished, was of the endpoint as it was.
+                self.tests.retain(|(id, _)| *id != target_id);
+                self.state.webhooks.forget(target_id);
+                self.state.webhooks.save_succeeded();
+            }
             Err(error) => {
                 let _ = store.replace_webhook_endpoints(&original);
                 self.state.webhooks.save_failed(error.0);

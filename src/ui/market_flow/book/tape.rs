@@ -1,13 +1,13 @@
 //! The trades tape: the latest trades, newest first, a big one set heavier and tinted by who took.
 
 use super::ladder::taker_color;
-use super::{BookViewState, MARGIN, size_text, usd};
-use crate::i18n::tr;
-use crate::model::depth::{DepthSnapshot, Price, Trade};
-use crate::model::taker_flow::Taker;
+use super::{BookViewState, MARGIN, price_text, size_text, usd};
+use crate::i18n::{tr, tr_c};
 use crate::ui::accessibility;
 use crate::ui::kit::{self, MEDIUM, REGULAR, SEMIBOLD, size};
 use crate::ui::theme;
+use degenview_market_core::depth::{DepthSnapshot, Price, Trade};
+use degenview_market_core::taker_flow::Taker;
 use eframe::egui::{self, Align2, Color32, Sense, Ui, pos2, vec2};
 
 const ROW_HEIGHT: f32 = 22.0;
@@ -90,8 +90,8 @@ impl Columns {
 /// Who took, as the tape writes it.
 fn taker_name(taker: Taker) -> &'static str {
     match taker {
-        Taker::Buy => tr!("Buy"),
-        Taker::Sell => tr!("Sell"),
+        Taker::Buy => tr_c!("side", "Buy"),
+        Taker::Sell => tr_c!("side", "Sell"),
     }
 }
 
@@ -160,7 +160,7 @@ fn row(ui: &mut Ui, tick: Price, trade: &Trade, state: &BookViewState, columns: 
     };
     let time = kit::time_text::clock_time_seconds(Some(trade.time_ms));
     let side = taker_name(trade.taker);
-    let price = trade.price.format(tick.decimals());
+    let price = price_text(trade.price, tick.decimals());
     put(
         &time,
         rect.left() + MARGIN,

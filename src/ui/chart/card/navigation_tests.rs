@@ -2,7 +2,7 @@
 //! chart answers its own gesture, and that moving the view never edits a drawing or the data.
 
 use super::*;
-use crate::model::chart::viewport::{DEFAULT_VISIBLE, MIN_VISIBLE};
+use crate::model::chart::viewport::{DEFAULT_VISIBLE, MIN_BARS_AHEAD, MIN_VISIBLE};
 use crate::model::{Anchor, Drawing, IndicatorConfig, Tool};
 use crate::ui::replay::overlay::{PickKind, ReplayChartFrame};
 use eframe::egui::Modifiers;
@@ -300,7 +300,7 @@ fn whitespace_past_the_newest_bar_is_bounded() {
     }
     assert!(close(
         rig.offset(),
-        -((DEFAULT_VISIBLE - MIN_VISIBLE) as f64)
+        -((DEFAULT_VISIBLE - MIN_BARS_AHEAD) as f64)
     ));
 }
 
@@ -1431,8 +1431,11 @@ fn level(count: usize, base: f64) -> Vec<Kline> {
         .collect()
 }
 
+/// The axis of a chart of `candles`, with no countdown to reserve room for: what is measured is
+/// the price labels alone (the countdown's room is in `countdown_tests`).
 fn axis_width_of(candles: Vec<Kline>) -> f32 {
     let mut rig = Rig::new();
+    rig.card.appearance_mut().canvas.bar_countdown = false;
     rig.candles = candles;
     rig.frames(&[]);
     rig.rect.right() - rig.probe().plot.right()

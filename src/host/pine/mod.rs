@@ -9,11 +9,8 @@ pub mod chart;
 pub mod subscription;
 
 use crate::clock::now_ms;
-use crate::lock::lock;
 use crate::model::chart::synthetic::ticker;
-use crate::model::market::bucket::{self, FoldPlan};
-use crate::model::market::yahoo_session::{self, PolicySnapshot};
-use crate::model::{DataSource, Kline, Timeframe};
+use crate::model::yahoo::session::{self as yahoo_session, PolicySnapshot};
 use crate::pine::compiler;
 use crate::pine::compiler::program::{InputValue, SymbolInfo, VisualOutput};
 use crate::pine::runtime::session::{RunError, Session};
@@ -22,9 +19,12 @@ use crate::pine::runtime::support::{
 };
 use crate::pine::syntax::token::{Diagnostic, DiagnosticSeverity, Limits};
 use crate::pine::time::bucket::timeframe_of;
-use crate::service::ProviderError;
-use crate::service::market::retry::while_transient;
 use crate::store::scripts::registry::LibraryRegistry;
+use degenview_market::error::ProviderError;
+use degenview_market::retry::while_transient;
+use degenview_market_core::lock::lock;
+use degenview_market_core::market::bucket::{FoldPlan, Grid};
+use degenview_market_core::{DataSource, InstrumentId, Kline, Timeframe};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -94,8 +94,14 @@ impl KlineSecurityDataProvider {
         };
         // The candles the source itself has that `target` folds from, so a length it serves only
         // by folding (30 s on Gate.io, from its 10 s) is asked for in a length it can answer.
+        let listing = InstrumentId::new(source, symbol.as_str()).listing();
         let native_hourly = yahoo_session::native_hourly(source, &symbol, target);
-        let Some(plan) = source.plan_for(&symbol, target) else {
+        let plan = if source == DataSource::Yahoo {
+            source.plan_for(&symbol, target)
+        } else {
+            listing.plan(target)
+        };
+        let Some(plan) = plan else {
             return Ok(None);
         };
         let base_ms = plan.base().nominal_ms();
@@ -105,12 +111,10 @@ impl KlineSecurityDataProvider {
         if key.recent_bars > 0 {
             start = start.max(chart.end_ms - chart.spacing_ms * key.recent_bars as i64);
         }
-        // Native hourly starts are not on the UTC grid. The adapter pads the
-        // provider request and keeps only complete native bars in this span.
         let start = if native_hourly {
             start
         } else {
-            intrabar_start(target, start)
+            intrabar_start(plan.grid(), target, start)
         };
         let candles = while_transient(&INTRABAR_RETRY_DELAYS, || {
             crate::service::fetch_klines_range_with_session(
@@ -154,6 +158,10 @@ impl KlineSecurityDataProvider {
 }
 
 impl SecurityDataProvider for KlineSecurityDataProvider {
+    fn grid(&self, symbol: &str) -> Grid {
+        SessionSecurityDataProvider::new(yahoo_session::snapshot()).grid(symbol)
+    }
+
     fn candles(&self, key: &SecurityKey) -> Option<Vec<Kline>> {
         SessionSecurityDataProvider::new(yahoo_session::snapshot()).candles(key)
     }
@@ -164,6 +172,11 @@ impl SecurityDataProvider for KlineSecurityDataProvider {
 }
 
 impl SecurityDataProvider for SessionSecurityDataProvider {
+    fn grid(&self, symbol: &str) -> Grid {
+        let (plain, _) = ticker::split(symbol);
+        resolve_symbol(plain).map_or(Grid::Utc, |(source, _)| source.grid())
+    }
+
     fn candles(&self, key: &SecurityKey) -> Option<Vec<Kline>> {
         let policy = KlineSecurityDataProvider::effective_policy(key, self.0);
         let extended = policy.extended;
@@ -201,8 +214,8 @@ impl SecurityDataProvider for SessionSecurityDataProvider {
 /// The chart's first bar and the window `MAX_INTRABAR_CANDLES` allows do not sit on the target's
 /// grid (a `59s` bucket opens 2 s before 02:00:00), so asking from them would make the first bucket
 /// a fragment whenever the history reaches further back.
-fn intrabar_start(target: Timeframe, start_ms: i64) -> i64 {
-    bucket::bucket_start_ms(target, start_ms)
+fn intrabar_start(grid: Grid, target: Timeframe, start_ms: i64) -> i64 {
+    grid.bucket_start_ms(target, start_ms)
 }
 
 /// The target candles of `plan` from `candles`, base candles that start where the request did and
@@ -240,29 +253,9 @@ fn construct(modifier: Option<ticker::TickerModifier>, candles: Vec<Kline>) -> V
 /// source.
 fn resolve_symbol(symbol: &str) -> Option<(DataSource, String)> {
     if let Some((prefix, rest)) = symbol.split_once(':') {
-        return Some((source_for_slug(prefix)?, rest.to_owned()));
+        return Some((DataSource::from_watchlist_slug(prefix)?, rest.to_owned()));
     }
     Some((DataSource::Binance, symbol.to_owned()))
-}
-
-fn source_for_slug(slug: &str) -> Option<DataSource> {
-    match slug.to_ascii_uppercase().as_str() {
-        "BINANCE" => Some(DataSource::Binance),
-        "COINBASE" => Some(DataSource::Coinbase),
-        "OKX" => Some(DataSource::Okx),
-        "KRAKEN" => Some(DataSource::Kraken),
-        "BYBIT" => Some(DataSource::Bybit),
-        "GATEIO" => Some(DataSource::Gate),
-        "MEXC" => Some(DataSource::Mexc),
-        "COINGECKO" => Some(DataSource::CoinGecko),
-        "DEXSCREENER" => Some(DataSource::DexScreener),
-        "ALPACA" => Some(DataSource::Alpaca),
-        "YAHOO" => Some(DataSource::Yahoo),
-        "POLYMARKET" => Some(DataSource::Polymarket),
-        "KALSHI" => Some(DataSource::Kalshi),
-        "CMC" => Some(DataSource::CoinMarketCap),
-        _ => None,
-    }
 }
 
 /// Compiles `source` and runs it once over every bar (historical phase) with the user's input
@@ -318,7 +311,7 @@ pub fn run_script_checked_in_range(
     );
     // History loads the way the Swift controller does: the bar length and last bar index are
     // known from the first bar on, so `timeframe.*` and `barstate.islast` read correctly.
-    let failure = match session.load_history(bars, false, None) {
+    let failure = match session.load_history(bars, None, None) {
         Err(RunError::Script(diagnostic)) => Some(diagnostic),
         Ok(_) | Err(RunError::Rejection) => None,
     };
@@ -349,15 +342,15 @@ mod tests {
 
     #[test]
     fn the_fetch_starts_where_the_target_bucket_that_holds_the_window_opens() {
-        let fifty_nine = Timeframe::new(59, crate::model::TimeUnit::Second).unwrap();
+        let fifty_nine = Timeframe::new(59, degenview_market_core::TimeUnit::Second).unwrap();
         // 7,200 s is 2 s into a bucket that opened at 7,198 s.
-        assert_eq!(intrabar_start(fifty_nine, TWO_AM), 7_198_000);
-        assert_eq!(intrabar_start(fifty_nine, 7_198_000), 7_198_000);
+        assert_eq!(intrabar_start(Grid::Utc, fifty_nine, TWO_AM), 7_198_000);
+        assert_eq!(intrabar_start(Grid::Utc, fifty_nine, 7_198_000), 7_198_000);
     }
 
     #[test]
     fn a_history_that_starts_inside_a_bucket_loses_that_fragment_not_its_first_seconds() {
-        let fifty_nine = Timeframe::new(59, crate::model::TimeUnit::Second).unwrap();
+        let fifty_nine = Timeframe::new(59, degenview_market_core::TimeUnit::Second).unwrap();
         let plan = DataSource::Okx.plan(fifty_nine).unwrap();
         // OKX's 1 s history begins at 02:00:00, 2 s after the bucket that holds it opened.
         let folded = fold_intrabars(plan, seconds(TWO_AM, 200));
@@ -391,7 +384,10 @@ mod tests {
 
     #[test]
     fn a_source_that_did_not_answer_gives_nothing_not_its_newest_candles() {
-        let failed = ProviderError::from(crate::service::net::http::Error::Status(503));
+        let failed = ProviderError::http(
+            degenview_market_core::DataSource::Binance,
+            degenview_market::ports::http::Error::Status(503),
+        );
         let got = intrabars_or_series(Err(failed), || panic!("the series is not asked for"));
         assert_eq!(got, None);
     }
@@ -534,6 +530,21 @@ mod tests {
             Some((DataSource::Coinbase, "BTC-USD".to_owned()))
         );
         assert_eq!(resolve_symbol("NOPE:ETHUSDT"), None);
+    }
+}
+
+#[cfg(test)]
+mod grid_tests {
+    use super::*;
+
+    #[test]
+    fn the_provider_says_which_grid_a_symbols_market_cuts() {
+        let provider = KlineSecurityDataProvider;
+        assert_eq!(provider.grid("ALPACA:AAPL"), Grid::UsEquities);
+        assert_eq!(provider.grid("BINANCE:BTCUSDT"), Grid::Utc);
+        assert_eq!(provider.grid("COINBASE:ETH-USD"), Grid::Utc);
+        // A symbol that names no market the host knows is not a stock.
+        assert_eq!(provider.grid("NOWHERE:XYZ"), Grid::Utc);
     }
 }
 

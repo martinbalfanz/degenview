@@ -2,7 +2,8 @@ use super::*;
 use crate::model::chart;
 use crate::model::chart::context::{QuickOrder, Target};
 use crate::model::paper::{PaperOrderSide, PaperOrderType};
-use crate::model::{Anchor, Kline, Tool};
+use crate::model::{Anchor, Tool};
+use degenview_market_core::Kline;
 use eframe::egui::{OutputCommand, pos2};
 
 struct Rig {
@@ -412,6 +413,21 @@ fn the_time_lock_toggles_on_the_clicked_chart_only() {
 }
 
 #[test]
+fn the_countdown_toggles_on_the_clicked_chart_only() {
+    let mut rig = Rig::new();
+    let first = rig.chart("BTCUSDT", 100.0);
+    let second = rig.chart("ETHUSDT", 50.0);
+    let on = |rig: &mut Rig, id| rig.chart_mut(id).chart.appearance().canvas.bar_countdown;
+    assert!(on(&mut rig, first) && on(&mut rig, second));
+    let context = rig.open(first, 100.0);
+    rig.run(context.clone(), Command::ToggleBarCountdown);
+    assert!(!on(&mut rig, first));
+    assert!(on(&mut rig, second), "another chart keeps its own setting");
+    rig.run(context, Command::ToggleBarCountdown);
+    assert!(on(&mut rig, first));
+}
+
+#[test]
 fn settings_open_for_the_clicked_chart_not_the_focused_one() {
     let mut rig = Rig::new();
     let first = rig.chart("BTCUSDT", 100.0);
@@ -601,7 +617,7 @@ fn removing_indicators_asks_first_and_undo_brings_them_back() {
 
 #[test]
 fn remove_indicators_counts_and_takes_the_compared_markets_in_one_undo_step() {
-    use crate::model::{DataSource, InstrumentId};
+    use degenview_market_core::{DataSource, InstrumentId};
     let mut rig = Rig::new();
     let chart = rig.chart("BTCUSDT", 100.0);
     BuiltIn::Ema.set_applied(&mut rig.chart_mut(chart).indicators, true);
@@ -1133,7 +1149,7 @@ fn compared(rig: &mut Rig, chart: u64) -> crate::model::overlay::OverlayId {
 }
 
 fn compared_market(rig: &mut Rig, chart: u64, symbol: &str) -> crate::model::overlay::OverlayId {
-    use crate::model::{DataSource, InstrumentId};
+    use degenview_market_core::{DataSource, InstrumentId};
     match rig
         .workspace
         .add_overlay(chart, InstrumentId::new(DataSource::Binance, symbol), None)

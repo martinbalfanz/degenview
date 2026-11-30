@@ -4,30 +4,32 @@ pub(in crate::workspace) mod logs;
 
 use super::ChartWorkspace;
 use super::chart::Chart;
+use crate::host::pine::subscription::{ChartFeed, ChartRun};
+use crate::model::alert::pine::ChartKey;
 use crate::model::pine::bundled::{self, BundledIndicator};
-use crate::model::{BuiltIn, EMA_PERIODS, IndicatorConfig, InstrumentId, Kline, Timeframe};
+use crate::model::{BuiltIn, EMA_PERIODS, IndicatorConfig};
 use crate::ui::pine::settings_popover::{self, PineSettingsPopover};
 use crate::ui::{self};
+use degenview_market_core::{InstrumentId, Timeframe};
 use eframe::egui;
 use std::collections::HashMap;
 
 /// The focused chart's identity, read by the Pine integration (alert subscription + tick loop).
 pub struct PineChartTarget {
-    pub chart_id: u64,
+    pub on: ChartKey,
     pub instrument: InstrumentId,
     pub timeframe: Timeframe,
     pub instances: Vec<crate::model::pine::instance::PineInstance>,
 }
 
-/// What a chart's run of one applied Pine script has produced so far. A script runs only while its
-/// chart is drawn, so a chart in a window nobody has looked at yet has none.
+/// What a chart's run of one applied Pine script produced for the script, inputs and bars the chart
+/// has now. A script runs only while its chart is drawn, so a chart nobody has looked at since one
+/// of those changed has none.
 #[derive(Clone, Debug)]
 pub struct PineRunView {
     /// The last run's failure; the chart keeps showing the previous good output meanwhile.
     pub error: Option<crate::pine::syntax::token::Diagnostic>,
     pub bar_count: usize,
-    /// What the script lets the user restyle (empty until it has run).
-    pub style_rows: Vec<crate::pine::outputs::style_overrides::StyleRow>,
     pub is_strategy: bool,
     /// The backtest report, only when it was asked for (it can be large).
     pub strategy: Option<crate::pine::strategy::StrategyReport>,
@@ -41,6 +43,9 @@ pub struct PineInstanceView {
     pub timeframe: Timeframe,
     pub instance: crate::model::pine::instance::PineInstance,
     pub run: Option<PineRunView>,
+    /// What the script lets the user restyle, whatever bars it last ran over; `None` until it has
+    /// run.
+    pub style_rows: Option<Vec<crate::pine::outputs::style_overrides::StyleRow>>,
 }
 
 /// What [`ChartWorkspace::remove_indicator`] did.
@@ -71,18 +76,6 @@ pub enum IndicatorError {
     InvalidEmaPeriod,
 }
 
-/// What the Pine alert runtime needs from one chart: its market, the bars its scripts run over
-/// and the scripts. Those are the market's candles, or the bars the chart type constructs from
-/// them, so a script's alert sees what the chart shows.
-pub struct ChartFeed {
-    pub chart_id: u64,
-    pub symbol_key: String,
-    pub timeframe: String,
-    pub bars: Vec<Kline>,
-    pub run: crate::host::pine::subscription::ChartRun,
-    pub instances: Vec<crate::model::pine::instance::PineInstance>,
-}
-
 impl ChartWorkspace {
     /// The Pine scripts applied to a chart (or just `only` instance), with each one's latest run.
     /// `None` when the chart does not exist. Cloning the strategy report is opt-in.
@@ -107,11 +100,16 @@ impl ChartWorkspace {
                     instance: instance.clone(),
                     run: chart
                         .chart
-                        .pine_status(instance.id)
+                        .current_pine_status(
+                            instance,
+                            &chart.symbol,
+                            chart.source,
+                            self.timeframe,
+                            &chart.candles,
+                        )
                         .map(|status| PineRunView {
                             error: status.error.cloned(),
                             bar_count: status.output.bar_count,
-                            style_rows: chart.chart.pine_style_rows(instance.id),
                             is_strategy: status.output.strategy.is_some(),
                             strategy: if with_report {
                                 status.output.strategy.clone()
@@ -119,6 +117,7 @@ impl ChartWorkspace {
                                 None
                             },
                         }),
+                    style_rows: chart.chart.pine_style_rows(instance.id),
                 })
                 .collect(),
         )
@@ -220,7 +219,7 @@ impl ChartWorkspace {
                 .add_pine_instance_to(
                     chart_id,
                     script_id,
-                    indicator.name,
+                    indicator.name.text(),
                     indicator.source,
                     &HashMap::new(),
                     true,
@@ -372,7 +371,7 @@ impl ChartWorkspace {
                 .add_pine_instance_to(
                     chart_id,
                     crate::model::pine::bundled::script_id(indicator),
-                    indicator.name,
+                    indicator.name.text(),
                     indicator.source,
                     &HashMap::new(),
                     true,
@@ -438,22 +437,29 @@ impl ChartWorkspace {
         let id = self.resolved_focused_id()?;
         let chart = self.charts.iter().find(|chart| chart.id == id)?;
         Some(PineChartTarget {
-            chart_id: chart.id,
+            on: self.chart_key(chart.id),
             instrument: InstrumentId::new(chart.source, &chart.symbol),
             timeframe: self.timeframe,
             instances: chart.chart.pine_instances().to_vec(),
         })
     }
 
-    /// Each chart's `(chart_id, symbol_key, timeframe)`, so script alerts can say whether their
+    fn chart_key(&self, chart_id: u64) -> ChartKey {
+        ChartKey {
+            workspace_id: self.id(),
+            chart_id,
+        }
+    }
+
+    /// Each chart's `(key, symbol_key, timeframe)`, so script alerts can say whether their
     /// chart is open and still on their market.
-    pub fn pine_datasets(&self) -> Vec<(u64, String, String)> {
+    pub fn pine_datasets(&self) -> Vec<(ChartKey, String, String)> {
         self.charts
             .iter()
             .filter(|chart| chart.is_market())
             .map(|chart| {
                 (
-                    chart.id,
+                    self.chart_key(chart.id),
                     InstrumentId::new(chart.source, &chart.symbol).key(),
                     self.timeframe.interval().to_owned(),
                 )
@@ -471,14 +477,14 @@ impl ChartWorkspace {
             .iter()
             .filter(|chart| chart.is_market() && chart.yahoo_session_is_current(self.timeframe))
             .map(|chart| {
-                let (bars, run) = crate::host::pine::subscription::ChartRun::feed(
+                let (bars, run) = ChartRun::feed(
                     chart.chart.construction(chart.source),
                     &chart.candles,
                     self.timeframe,
                     now_ms,
                 );
                 ChartFeed {
-                    chart_id: chart.id,
+                    on: self.chart_key(chart.id),
                     symbol_key: InstrumentId::new(chart.source, &chart.symbol).key(),
                     timeframe: self.timeframe.interval().to_owned(),
                     bars,
@@ -518,7 +524,7 @@ impl ChartWorkspace {
                 Some(PineSettingsPopover::open(
                     chart_id,
                     instance,
-                    chart.chart.pine_style_rows(instance_id),
+                    chart.chart.pine_style_rows(instance_id).unwrap_or_default(),
                     anchor,
                 ))
             });
@@ -571,8 +577,8 @@ impl ChartWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::DataSource;
     use crate::workspace::test_support::empty_workspace;
+    use degenview_market_core::DataSource;
 
     #[test]
     fn agent_script_changes_are_undoable_and_only_real_changes_take_a_step() {
@@ -637,7 +643,8 @@ mod tests {
 
     #[test]
     fn mcp_chart_control_changes_timeframe_type_and_removes_charts() {
-        use crate::model::{ChartType, Timeframe};
+        use crate::model::ChartType;
+        use degenview_market_core::Timeframe;
         let ctx = egui::Context::default();
         let mut workspace = empty_workspace(5);
         let btc = workspace

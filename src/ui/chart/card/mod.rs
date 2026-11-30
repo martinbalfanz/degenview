@@ -5,10 +5,13 @@
 //! Pine scripts on the chart (`scripts`).
 
 use crate::format;
-use crate::host::pine::chart::{ChartFrame, ChartRuns, InstanceStatus, PineLogs, RunRevision};
+use crate::host::pine::chart::{
+    ChartFrame, ChartRuns, InstanceStatus, PineLogs, RunRevision, Series,
+};
 use crate::i18n::tr;
 use crate::model::chart;
 use crate::model::chart::canvas::{PaneSpec, Window};
+use crate::model::chart::countdown::{self, Countdown};
 use crate::model::chart::kind::{ChartStyle, ChartType, DataClass};
 use crate::model::chart::look::Palette;
 use crate::model::chart::price_scale::PriceScaleMode;
@@ -17,14 +20,13 @@ use crate::model::chart::viewport::{ChartViewport, PriceRange, SavedViewport};
 use crate::model::paper::PaperOrderSide;
 use crate::model::pine::instance::{PineInstance, VisualOrder};
 use crate::model::{
-    Anchor, BollingerSeries, ChartAppearance, DataSource, IndicatorConfig, IndicatorSeries, Kline,
-    PmSeries, PriceFormat, Timeframe,
+    Anchor, BollingerSeries, ChartAppearance, IndicatorConfig, IndicatorSeries, PriceFormat,
 };
 use crate::pine::compiler::program::ChartTheme;
 use crate::pine::compiler::program::{InputValue, SymbolInfo, VisualOutput};
 use crate::pine::outputs::style_overrides::StyleRow;
 use crate::pine::syntax::token::Diagnostic;
-use crate::service::ProviderError;
+use crate::service::provider_message;
 use crate::ui::alert::lines;
 use crate::ui::chart::buttons::{self, PaneAction};
 use crate::ui::chart::canvas::{self, CanvasStyle};
@@ -37,9 +39,11 @@ use crate::ui::drawing::render::TimeIndex;
 use crate::ui::icons::{self, Icon};
 use crate::ui::paper::chart_trading::{self, PaperCardState};
 use crate::ui::pine::chart_render::{self, HoverTarget, PineLayer};
-use crate::ui::pine::geometry::{OverlayExtent, overlay_extent};
+use crate::ui::pine::geometry::{OverlayExtent, VisibleBars, overlay_extent, overlay_future_bars};
 use crate::ui::replay::overlay::{self, ReplayChartFrame};
 use crate::ui::theme;
+use degenview_market::error::ProviderError;
+use degenview_market_core::{DataSource, Kline, PmSeries, Timeframe};
 use eframe::egui::{
     self, Align2, Color32, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Vec2,
 };
@@ -129,9 +133,10 @@ pub struct CrosshairInfo {
 pub use context::ContextRequest;
 use crosshair::{CrosshairBars, READOUT_MARGIN, READOUT_PAD, READOUT_ROW_GAP};
 use live_overlays::LiveOverlays;
+use overlays::TagBand;
 use price_scale::tick_step;
 pub(in crate::ui) use price_scale::{AxisTicks, PriceScale};
-use scripts::{draw_script_pane, pane_labels};
+use scripts::{draw_script_pane, own_scale, pane_labels};
 pub use snapshot::{FrozenOutputs, SnapshotError, SnapshotFrame, SnapshotGeometry, SnapshotInput};
 #[cfg(test)]
 use view::Probe;
@@ -178,7 +183,7 @@ fn refresh_warning_text(error: &ProviderError, source: DataSource, detailed: boo
     } else if detailed {
         tr!(
             "Couldn't refresh · showing the last result ({error})",
-            error = error
+            error = provider_message::message(error)
         )
     } else {
         tr!("Couldn't refresh · showing the last result").to_owned()
@@ -278,8 +283,8 @@ pub struct ChartCard {
     title: Option<String>,
     /// An indicative Yahoo price observation, never part of the candle series.
     yahoo_quote: Option<f64>,
-    yahoo_session_levels: crate::model::market::yahoo_preview::SessionLevels,
-    yahoo_preview: Option<crate::model::market::yahoo_preview::Preview>,
+    yahoo_session_levels: crate::model::yahoo::preview::SessionLevels,
+    yahoo_preview: Option<crate::model::yahoo::preview::Preview>,
     /// The choices of a multi-choice prediction market; empty for every other chart.
     series: Vec<SeriesLine>,
     /// During replay, the last time the lines may reach.
@@ -330,6 +335,9 @@ pub struct ChartCard {
     drawn_type: ChartType,
     /// The workspace's timeframe, for the watermark.
     timeframe: Option<Timeframe>,
+    /// The time the forming bar has left, which the workspace works out each frame from the
+    /// chart's data and the clock. The card draws it and never looks at either.
+    countdown: Option<Countdown>,
     /// The script pane that fills the chart, if one does. View state, not saved.
     maximized_pane: Option<u64>,
     /// The scripts that had a pane at the last frame, top to bottom.
@@ -446,6 +454,7 @@ impl Default for ChartCard {
             constructed: None,
             drawn_type: ChartType::Candles,
             timeframe: None,
+            countdown: None,
             maximized_pane: None,
             pane_ids: Vec::new(),
             pane_drag: None,
@@ -530,6 +539,12 @@ impl ChartCard {
         self.timeframe = Some(timeframe);
     }
 
+    /// The time the forming bar has left, or `None` where there is nothing to promise (see
+    /// [`Countdown::resolve`]). What the last-price tag shows, and what a snapshot freezes.
+    pub fn set_countdown(&mut self, countdown: Option<Countdown>) {
+        self.countdown = countdown;
+    }
+
     /// The change across the candles on screen, by the same window the plot draws.
     pub fn visible_change(&self, candles: &[Kline]) -> Option<f64> {
         self.visible_move(candles).map(|(_, percent)| percent)
@@ -579,6 +594,15 @@ impl ChartCard {
         self.appearance.style.effective_type(source)
     }
 
+    /// The type the plot is drawn as for `source`: a line chart offers no choice of one.
+    fn plotted_type(&self, source: DataSource) -> ChartType {
+        if source.is_line_chart() {
+            ChartType::Candles
+        } else {
+            self.effective_chart_type(source)
+        }
+    }
+
     /// Says what the next click on a candle is for, while the chart is picking one.
     pub fn set_pick_kind(&mut self, kind: overlay::PickKind) {
         self.pick_kind = kind;
@@ -595,8 +619,13 @@ impl ChartCard {
     /// How the chart builds its bars for `source`: the construction of a price-based type, `None`
     /// for one that draws the market's candles. What a script alert on this chart runs over.
     pub fn construction(&self, source: DataSource) -> Option<Construction> {
+        self.construction_of(self.effective_chart_type(source))
+    }
+
+    /// How `chart_type` builds its bars with this card's settings.
+    fn construction_of(&self, chart_type: ChartType) -> Option<Construction> {
         let mut style = self.appearance.style;
-        style.chart_type = self.effective_chart_type(source);
+        style.chart_type = chart_type;
         Construction::of(&style)
     }
 
@@ -630,9 +659,7 @@ impl ChartCard {
         candles: &[Kline],
         chart_type: ChartType,
     ) -> Option<Arc<ConstructedSeries>> {
-        let mut style = self.appearance.style;
-        style.chart_type = chart_type;
-        let construction = Construction::of(&style)?;
+        let construction = self.construction_of(chart_type)?;
         let now_ms = current_time_ms();
         let revision = RunRevision::of(candles, None, now_ms);
         if let Some(built) = &self.constructed
@@ -656,16 +683,13 @@ impl ChartCard {
     }
 
     /// View-only price marker; cannot change chart data, scripts or volume.
-    pub fn set_yahoo_preview(
-        &mut self,
-        preview: Option<crate::model::market::yahoo_preview::Preview>,
-    ) {
+    pub fn set_yahoo_preview(&mut self, preview: Option<crate::model::yahoo::preview::Preview>) {
         self.yahoo_preview = preview;
     }
 
     pub(crate) fn set_yahoo_session_levels(
         &mut self,
-        levels: crate::model::market::yahoo_preview::SessionLevels,
+        levels: crate::model::yahoo::preview::SessionLevels,
     ) {
         self.yahoo_session_levels = levels;
     }
@@ -842,6 +866,8 @@ mod time_lock;
 
 #[cfg(test)]
 mod canvas_tests;
+#[cfg(test)]
+mod countdown_tests;
 #[cfg(test)]
 mod overlay_tests;
 #[cfg(test)]

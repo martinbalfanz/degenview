@@ -2,8 +2,8 @@
 //! and then hands out a small fixed PNG.
 
 use super::{Harness, STUB_PNG, call, error_code, rpc, tool_names};
-use crate::model::encoding::base64_encode;
 use crate::model::mcp::Permission;
+use degenview_market_core::encoding::base64_encode;
 use serde_json::{Value, json};
 
 const SNAPSHOT: &[Permission] = &[Permission::ChartsSnapshotRead];

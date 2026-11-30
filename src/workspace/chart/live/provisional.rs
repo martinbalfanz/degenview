@@ -1,7 +1,7 @@
 //! View-only preview of the tail of a candle. Yahoo's ticker is sampled,
 //! not a full trade feed. REST remains authoritative, including volume.
-use crate::model::market::bucket::{bucket_start_ms, next_bucket_start_ms};
-use crate::model::{Kline, Timeframe};
+use degenview_market_core::market::bucket::{bucket_start_ms, next_bucket_start_ms};
+use degenview_market_core::{Kline, Timeframe};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Observation {
@@ -9,7 +9,7 @@ pub(super) struct Observation {
     pub timestamp_ms: i64,
 }
 
-use crate::model::market::yahoo_preview::Preview;
+use crate::model::yahoo::preview::Preview;
 
 /// One bucket of observed prices, independent of the REST candle.
 #[derive(Default)]

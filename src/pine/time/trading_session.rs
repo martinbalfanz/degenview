@@ -105,7 +105,7 @@ pub struct MarketSessions {
     regular: TradingSession,
     premarket: Option<TradingSession>,
     postmarket: Option<TradingSession>,
-    derivative: Option<crate::model::YahooDerivative>,
+    derivative: Option<degenview_market_core::market::yahoo::YahooDerivative>,
 }
 
 impl MarketSessions {
@@ -113,13 +113,13 @@ impl MarketSessions {
     /// public syminfo.type ("stock" or "index") distinct from its market hours.
     pub fn for_symbol(kind: &str, ticker_id: &str) -> Self {
         if let Some((prefix, symbol)) = ticker_id.split_once(':')
-            && let Some(market) = crate::model::DataSource::from_watchlist_slug(prefix)
+            && let Some(market) = degenview_market_core::DataSource::from_watchlist_slug(prefix)
                 .and_then(|source| source.yahoo_derivative(symbol))
         {
             return Self::derivative(market);
         }
         if let Some((prefix, symbol)) = ticker_id.split_once(':')
-            && let Some(market) = crate::model::DataSource::from_watchlist_slug(prefix)
+            && let Some(market) = degenview_market_core::DataSource::from_watchlist_slug(prefix)
                 .and_then(|source| source.yahoo_market(symbol))
         {
             return Self::international(market);
@@ -127,7 +127,7 @@ impl MarketSessions {
         Self::for_kind(kind)
     }
 
-    pub fn derivative(market: crate::model::YahooDerivative) -> Self {
+    pub fn derivative(market: degenview_market_core::market::yahoo::YahooDerivative) -> Self {
         Self {
             zone: market.timezone(),
             regular: TradingSession::parse(market.regular_session())
@@ -138,7 +138,7 @@ impl MarketSessions {
         }
     }
 
-    pub fn international(market: crate::model::YahooMarket) -> Self {
+    pub fn international(market: degenview_market_core::market::yahoo::YahooMarket) -> Self {
         Self {
             zone: market.timezone(),
             regular: TradingSession::parse(market.regular_session())

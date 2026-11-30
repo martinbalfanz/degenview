@@ -7,13 +7,13 @@
 //! export writes them, so a file exported here imports here). Error line numbers still count
 //! non-empty records, header = line 1, as before.
 
-use crate::format::{civil_from_days, days_from_civil};
 use crate::i18n::{tr, tr_n};
-use crate::model::DataSource;
 use crate::model::portfolio::{
     Portfolio, PortfolioAsset, PortfolioCurrency, PortfolioHolding, PortfolioSnapshot,
     PortfolioSource, PortfolioTransaction, PortfolioTransactionType,
 };
+use degenview_market_core::DataSource;
+use degenview_market_core::calendar::{civil_from_days, days_from_civil};
 use std::collections::{HashMap, HashSet};
 
 pub const HEADER: &str = "portfolio,asset_id,symbol,name,source,type,quantity,price,currency,fee,fee_currency,date,notes,external_id";
@@ -97,25 +97,8 @@ pub fn parse_type(text: &str) -> Option<PortfolioTransactionType> {
     ALL_TYPES.into_iter().find(|kind| type_name(*kind) == text)
 }
 
-const ALL_SOURCES: [DataSource; 14] = [
-    DataSource::Binance,
-    DataSource::Coinbase,
-    DataSource::Okx,
-    DataSource::Kraken,
-    DataSource::Bybit,
-    DataSource::Gate,
-    DataSource::Mexc,
-    DataSource::CoinGecko,
-    DataSource::DexScreener,
-    DataSource::Alpaca,
-    DataSource::Yahoo,
-    DataSource::Polymarket,
-    DataSource::Kalshi,
-    DataSource::CoinMarketCap,
-];
-
 pub fn parse_source(text: &str) -> Option<DataSource> {
-    ALL_SOURCES
+    DataSource::ALL
         .into_iter()
         .find(|source| source.display_name() == text)
 }
@@ -1231,7 +1214,7 @@ mod tests {
         for kind in ALL_TYPES {
             assert_eq!(parse_type(type_name(kind)), Some(kind));
         }
-        for source in ALL_SOURCES {
+        for source in DataSource::ALL {
             assert_eq!(parse_source(source.display_name()), Some(source));
         }
         assert_eq!(

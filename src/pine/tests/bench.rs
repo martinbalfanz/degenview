@@ -18,13 +18,13 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use crate::alloc_count;
-use crate::model::Kline;
 use crate::pine::compiler::program::{SymbolInfo, VisualOutput};
 use crate::pine::compiler::{self, NoLibraries};
 use crate::pine::runtime::execution::ExecutionController;
 use crate::pine::runtime::session::Session;
 use crate::pine::runtime::support::{SecurityDataProvider, SecurityKey};
 use crate::pine::syntax::token::Limits;
+use degenview_market_core::Kline;
 
 const START_MS: i64 = 1_700_000_000_000;
 pub(crate) const MINUTE_MS: i64 = 60_000;
@@ -534,6 +534,21 @@ plot(line)
 plot(direction)
 ";
 
+/// The `ta.vwap` variable, read every bar and once more through its history, and the same two reads
+/// of `ta.vwap(hlc3)`: the variable costs about what the function does.
+pub(crate) const VWAP_VARIABLE: &str = "//@version=6
+indicator(\"VwapVariable\", overlay = true)
+plot(ta.vwap)
+plot(ta.vwap[1])
+";
+
+pub(crate) const VWAP_FUNCTION: &str = "//@version=6
+indicator(\"VwapFunction\", overlay = true)
+v = ta.vwap(hlc3)
+plot(v)
+plot(v[1])
+";
+
 /// `request.security` with `lookahead_on`, with and without the `[1]` idiom.
 pub(crate) const SECURITY_LOOKAHEAD: &str = "//@version=6
 indicator(\"SecurityLookahead\")
@@ -908,6 +923,13 @@ fn workloads() -> Vec<Workload> {
             Box::new(move || evaluate(SUPERTREND, &data, false)),
         );
     }
+    for (name, script) in [
+        ("vwap_variable", VWAP_VARIABLE),
+        ("vwap_function", VWAP_FUNCTION),
+    ] {
+        let data = minute.clone();
+        add(name, Box::new(move || evaluate(script, &data, false)));
+    }
     {
         let data = minute.clone();
         add(
@@ -1087,13 +1109,13 @@ fn bench_workloads() {
     }
 }
 
-/// What building a session costs on a large script, and the part of it that flags the declarations
-/// that hide a name (`scopes::mark_shadowing`, one `resolve` over the tree).
+/// What building a session costs on a large script, and the part of it that renames the declarations
+/// that share a name (`syntax::rename`, one `resolve` over the tree).
 #[test]
 #[ignore = "benchmark: cargo test --release --lib session_build_cost -- --ignored --nocapture"]
 fn session_build_cost() {
     use crate::pine::compiler::symbol_catalog::is_variable;
-    use crate::pine::syntax::scopes::{ShadowNames, mark_shadowing};
+    use crate::pine::syntax::rename;
 
     fn median(mut times: Vec<u128>) -> u128 {
         times.sort_unstable();
@@ -1125,16 +1147,22 @@ fn session_build_cost() {
                 })
                 .collect(),
         );
-        let marking = median(
+        let renaming = median(
             (0..9)
                 .map(|_| {
                     let mut statements = program.statements.clone();
                     let started = Instant::now();
-                    mark_shadowing(&mut statements, &is_variable, &mut ShadowNames::default());
+                    rename::plan(
+                        &statements,
+                        &is_variable,
+                        &crate::pine::runtime::call_binding::is_builtin_call,
+                        rename::Program::Script,
+                    )
+                    .apply(&mut statements);
                     started.elapsed().as_nanos()
                 })
                 .collect(),
         );
-        println!("BUILD {name} session_new_ns={build} marking_ns={marking}");
+        println!("BUILD {name} session_new_ns={build} renaming_ns={renaming}");
     }
 }

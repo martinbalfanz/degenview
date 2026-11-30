@@ -3,8 +3,7 @@
 //! Rows come from the unprojected ledger (so Edit opens exactly what was entered); the price
 //! and fee shown are the reporting-currency projection of the same transaction.
 
-use crate::i18n::{tr, tr_n};
-use crate::model::DataSource;
+use crate::i18n::{tr, tr_c, tr_n};
 use crate::model::portfolio::format::{PortfolioValueFormatter, QuantitySign};
 use crate::model::portfolio::{PortfolioAsset, PortfolioTransaction, PortfolioTransactionType};
 use crate::ui::accessibility;
@@ -23,6 +22,7 @@ use crate::ui::portfolio::grid::{
 use crate::ui::portfolio::statistics::activity_caption;
 use crate::ui::portfolio::table;
 use crate::ui::theme;
+use degenview_market_core::DataSource;
 use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, pos2, vec2};
 use std::cmp::Ordering;
 
@@ -117,8 +117,8 @@ impl TransactionRow {
 pub fn type_name(kind: PortfolioTransactionType) -> &'static str {
     use PortfolioTransactionType::*;
     match kind {
-        Buy => tr!("Buy"),
-        Sell => tr!("Sell"),
+        Buy => tr_c!("side", "Buy"),
+        Sell => tr_c!("side", "Sell"),
         TransferIn => tr!("Transfer In"),
         TransferOut => tr!("Transfer Out"),
         Reward => tr!("Reward"),
@@ -1228,8 +1228,8 @@ fn row_menu(ui: &mut egui::Ui, id: u64, actions: &mut Vec<TransactionAction>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::DataSource;
     use crate::model::portfolio::{PortfolioCurrency, PortfolioSource};
+    use degenview_market_core::DataSource;
     use std::collections::HashMap;
 
     fn asset(ticker: &str, name: &str) -> PortfolioAsset {

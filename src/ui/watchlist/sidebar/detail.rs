@@ -288,7 +288,7 @@ pub(super) fn detail_panel(
 
     // The secondary price and change have their own regular-close reference.
     if let Some(extended) = extended.as_ref() {
-        use crate::model::market::yahoo_session::{Session, session_at};
+        use crate::model::yahoo::session::{Session, session_at};
         let label = match extended.timestamp_ms.and_then(session_at) {
             Some(Session::Pre) => tr!("Premarket"),
             Some(Session::Post) => tr!("After hours"),

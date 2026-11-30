@@ -8,19 +8,19 @@ use super::{
 };
 use crate::i18n::{tr, tr_n};
 use crate::model::pine::script::ScriptType;
-use crate::model::{Kline, Timeframe};
 use crate::pine::compiler::program::InputSchema;
 use crate::pine_studio::inputs::{InputValues, InputsStore};
 use crate::store::SharedStore;
 use crate::ui::{ChartCard, PREVIEW_INSTANCE};
+use degenview_market_core::{Kline, Timeframe};
 use eframe::egui;
 use serde::Serialize;
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
-use crate::model::DataSource;
-#[cfg(test)]
 use crate::pine::compiler::program::InputValue;
+#[cfg(test)]
+use degenview_market_core::DataSource;
 
 impl PreviewState {
     pub fn load(shared: &SharedStore) -> Self {
@@ -65,7 +65,7 @@ impl PreviewState {
             timeframe,
             candles: Vec::new(),
             candles_fingerprint: crate::host::pine::chart::candles_fingerprint(&[]),
-            session_policy: crate::model::market::yahoo_session::snapshot(),
+            session_policy: crate::model::yahoo::session::snapshot(),
             loading: false,
             error: None,
             inbox: None,
@@ -236,7 +236,7 @@ impl PreviewState {
         light: bool,
     ) -> Option<crate::pine_studio::debug::DebugFeed> {
         if self.candles.is_empty()
-            || self.session_policy != crate::model::market::yahoo_session::snapshot()
+            || self.session_policy != crate::model::yahoo::session::snapshot()
         {
             return None;
         }

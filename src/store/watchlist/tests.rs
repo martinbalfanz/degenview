@@ -1,7 +1,7 @@
 use super::*;
-use crate::model::DataSource;
 use crate::model::watchlist::WatchlistEntry;
 use crate::store::Store;
+use degenview_market_core::DataSource;
 
 fn item(symbol: &str) -> WatchlistInstrument {
     WatchlistInstrument::from_market(DataSource::Binance, symbol, symbol)
@@ -416,6 +416,29 @@ fn the_list_count_is_bounded() {
         store.duplicate_list(first, "copy"),
         Err(WatchlistError::TooManyLists)
     );
+}
+
+#[test]
+fn lists_added_together_keep_what_may_be_a_list_and_fits() {
+    let (mut store, _, shared) = seeded();
+    while store.lists().len() < MAX_LISTS - 2 {
+        store.create_list("L", None).unwrap();
+    }
+    let answers = store.add_lists(
+        ["  One\n here ", "  ", "Two", "No room"]
+            .map(Watchlist::new)
+            .into(),
+    );
+    assert!(answers[0].is_ok() && answers[2].is_ok(), "{answers:?}");
+    assert_eq!(answers[1], Err(WatchlistError::EmptyName));
+    assert_eq!(answers[3], Err(WatchlistError::TooManyLists));
+    let names: Vec<_> = WatchlistStore::new(shared)
+        .lists()
+        .iter()
+        .map(|list| list.name.clone())
+        .filter(|name| name != "L" && name != "Favorites")
+        .collect();
+    assert_eq!(names, ["One here", "Two"]);
 }
 
 #[test]

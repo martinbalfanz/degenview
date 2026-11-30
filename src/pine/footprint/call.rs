@@ -13,7 +13,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::Footprint;
-use crate::model::Kline;
 use crate::pine::builtins::array;
 use crate::pine::footprint;
 use crate::pine::runtime::session::Session;
@@ -22,6 +21,7 @@ use crate::pine::runtime::types::RuntimeContext;
 use crate::pine::runtime::value::{RefKind, RuntimeValue};
 use crate::pine::syntax::ast::Argument;
 use crate::pine::syntax::token::{Diagnostic, DiagnosticCategory, SourceRange};
+use degenview_market_core::Kline;
 
 /// How many of the newest bars keep their footprint. A script reaches back with `fp[n]` within its
 /// `max_bars_back`, which is far less; a handle to a bar that has left reads as `na`.
@@ -259,7 +259,8 @@ impl Session {
         if realtime && self.footprints.live_is_due(bar.open_time) {
             self.footprints.live = Some((bar.open_time, Instant::now()));
         }
-        let candles = self.series(key)?;
+        // The footprint cache above decides when its series is fetched again: no second policy.
+        let candles = self.series(key, false)?;
         let found = inside(&candles);
         (!found.is_empty()).then_some((candles, found))
     }

@@ -12,20 +12,24 @@
 //! fills and areas, and a fan from the centroid for closed polylines, which is exact for convex and
 //! star-shaped outlines.
 
-use crate::model::Kline;
 use crate::model::chart::look::drawn_extremes;
 use crate::pine::compiler::program::VisualOutput;
 use crate::pine::outputs::{
-    DISPLAY_PANE, FontFamily, LabelOutput, LabelStyle, MarkerLocation, MarkerOutput, MarkerShape,
-    PlotOutput, PlotStyle, Size, TableOutput, YLocation,
+    DISPLAY_PANE, FontFamily, LabelOutput, LabelStyle, LineExtend, LineOutput, MarkerLocation,
+    MarkerOutput, MarkerShape, PlotOutput, PlotStyle, Size, TableOutput, YLocation,
 };
 use crate::pine::strategy::StrategyReport;
-use crate::ui::chart::series::{WICK_WIDTH, candle_half_width, snap_candle, snap_rows};
-use crate::ui::pine::geometry::{
-    self as geometry, LabelGlyph, LabelShape, arrowhead, arrowheads, block_font_size,
-    box_text_placement, candle_index_for_bar, dash_pattern, extended_line, faded, is_visible,
-    label_font_size, label_layout, polyline_points, rgba, series_index, shape_radius,
+use crate::ui::chart::canvas;
+use crate::ui::chart::series::{
+    WICK_WIDTH, candle_half_width, snap_candle, snap_column, snap_rows,
 };
+use crate::ui::pine::geometry::{
+    self as geometry, LabelGlyph, LabelShape, arrowhead, arrowheads, band_triangles,
+    block_font_size, box_text_placement, candle_index_for_bar, dash_pattern, extended_box,
+    extended_line, faded, is_visible, label_font_size, label_layout, polyline_points, rgba,
+    series_index, shape_radius,
+};
+use degenview_market_core::Kline;
 use eframe::egui::{
     self, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2,
     epaint::{Mesh, Vertex, WHITE_UV},
@@ -96,8 +100,13 @@ pub struct PineLayer<'a> {
     pub slot_width: f32,
     /// The x of the centre of visible candle slot `i` (negative or past the end allowed).
     pub x_for_index: &'a dyn Fn(i64) -> f32,
-    /// The y of a price (or pane value).
+    /// The y of a value the script wrote (a plot, a drawing's price, `location.absolute`): a price
+    /// on the chart's axis, a value of the pane's own scale in a script pane, or of the hidden
+    /// scale of an overlay on `scale.none`.
     pub y_for: &'a dyn Fn(f64) -> f32,
+    /// The y of a price of the chart: what hangs off a candle (the high and low a label or marker
+    /// sits against) and what a strategy traded at. It differs from `y_for` only on `scale.none`.
+    pub price_y: &'a dyn Fn(f64) -> f32,
 }
 
 /// `barcolor()` for visible candle `index` of `count` (the last of them `tail` bars before the
@@ -139,6 +148,14 @@ fn quad(mesh: &mut Mesh, corners: [Pos2; 4], colors: [Color32; 4]) {
         .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
 }
 
+/// One filled triangle.
+fn triangle(mesh: &mut Mesh, corners: [Pos2; 3], color: Color32) {
+    let base = mesh.vertices.len() as u32;
+    mesh.vertices
+        .extend(corners.map(|corner| vertex(corner, color)));
+    mesh.indices.extend([base, base + 1, base + 2]);
+}
+
 /// A polygon filled as a fan from its centroid.
 fn fan(mesh: &mut Mesh, points: &[Pos2], color: Color32) {
     if points.len() < 3 {
@@ -173,7 +190,7 @@ fn stroke_path(painter: &Painter, points: &[Pos2], stroke: Stroke, dashes: &[f32
         return;
     }
     if let [dash, gap] = dashes {
-        painter.extend(Shape::dashed_line(points, stroke, *dash, *gap));
+        painter.extend(canvas::dashed(points, stroke, *dash, *gap));
     } else {
         painter.add(Shape::line(points.to_vec(), stroke));
     }
@@ -231,8 +248,32 @@ impl PineLayer<'_> {
         (self.y_for)(price)
     }
 
+    /// The y of `price` on the chart's price axis, whatever scale the script's own values are on.
+    fn y_of_price(&self, price: f64) -> f32 {
+        (self.price_y)(price)
+    }
+
+    /// `gap` points under `candle`'s low, or over its high: where what hangs off a bar sits.
+    fn off_candle(&self, candle: &Kline, below: bool, gap: f32) -> f32 {
+        if below {
+            self.y_of_price(candle.low) + gap
+        } else {
+            self.y_of_price(candle.high) - gap
+        }
+    }
+
     fn point_bar(&self, bar: i64, price: f64) -> Pos2 {
         Pos2::new(self.x_bar(bar), self.y(price))
+    }
+
+    /// A line's two points on screen, run on to the edges of `bounds` as `extend` says.
+    fn line_ends(&self, line: &LineOutput, extend: LineExtend, bounds: Rect) -> (Pos2, Pos2) {
+        extended_line(
+            self.point_bar(line.x1, line.y1),
+            self.point_bar(line.x2, line.y2),
+            extend,
+            bounds,
+        )
     }
 
     /// `barcolor()` for the candle at `index`, if the script set one.
@@ -407,11 +448,7 @@ impl PineLayer<'_> {
             self.draw_area(painter, point, color, base);
             return;
         }
-        let width = if output.style == PlotStyle::Columns {
-            (self.slot_width * 0.8).max(1.0)
-        } else {
-            (self.slot_width * 0.35).max(1.0)
-        };
+        let ppp = painter.ctx().pixels_per_point();
         let size = output.line_width.max(1) as f32;
         let mut mesh = Mesh::default();
         for i in 0..self.count() {
@@ -422,9 +459,15 @@ impl PineLayer<'_> {
             let tint = rgba(color(i));
             match output.style {
                 PlotStyle::Histogram | PlotStyle::Columns => {
+                    let (left, right) = if output.style == PlotStyle::Columns {
+                        snap_column(p.x, self.slot_width, ppp)
+                    } else {
+                        let half = (self.slot_width * 0.35).max(1.0) / 2.0;
+                        (p.x - half, p.x + half)
+                    };
                     let rect = Rect::from_min_size(
-                        Pos2::new(p.x - width / 2.0, p.y.min(base)),
-                        Vec2::new(width, (base - p.y).abs().max(1.0)),
+                        Pos2::new(left, p.y.min(base)),
+                        Vec2::new(right - left, (base - p.y).abs().max(1.0)),
                     );
                     mesh.add_colored_rect(rect, tint);
                 }
@@ -708,19 +751,11 @@ impl PineLayer<'_> {
 
     pub fn draw_boxes(&self, painter: &Painter) {
         for item in self.pine.boxes.iter().filter(|b| b.is_complete()) {
-            let mut left = self.x_bar(item.left);
-            let mut right = self.x_bar(item.right);
-            if item.extend.extends_left() {
-                left = left.min(right) - self.plot.width() * 2.0;
-            }
-            if item.extend.extends_right() {
-                right = left.max(right) + self.plot.width() * 2.0;
-            }
-            let (top, bottom) = (self.y(item.top), self.y(item.bottom));
-            let rect = Rect::from_min_max(
-                Pos2::new(left.min(right), top.min(bottom)),
-                Pos2::new(left.max(right), top.max(bottom)),
+            let anchored = Rect::from_two_pos(
+                self.point_bar(item.left, item.top),
+                self.point_bar(item.right, item.bottom),
             );
+            let rect = extended_box(anchored, item.extend, self.plot, item.border_width as f32);
             if let Some(fill) = item.background_color {
                 painter.rect_filled(rect, 0.0, rgba(fill));
             }
@@ -742,8 +777,10 @@ impl PineLayer<'_> {
                 );
             }
             if !item.text.is_empty() && is_visible(item.text_color) {
+                // As on TradingView, extending a box does not move its text: it is placed by the
+                // box's own coordinates.
                 let (point, anchor) = box_text_placement(
-                    rect,
+                    anchored,
                     item.text_horizontal_align,
                     item.text_vertical_align,
                     4.0,
@@ -763,8 +800,12 @@ impl PineLayer<'_> {
         }
     }
 
-    /// The quadrilateral between a linefill's two lines, under the lines themselves.
+    /// The band between a linefill's two lines, under the lines themselves. As on TradingView it
+    /// runs on only to the sides both lines extend, and ends where each leaves an area a plot's
+    /// size past every edge: that shows when the lines run opposite ways, as the joins of their
+    /// ends then cross the view.
     pub fn draw_linefills(&self, painter: &Painter) {
+        let bounds = self.plot.expand2(self.plot.size());
         for fill in &self.pine.linefills {
             let (Some(first), Some(second)) = (
                 self.pine.lines.iter().find(|l| l.id == fill.line1),
@@ -775,12 +816,13 @@ impl PineLayer<'_> {
             if !first.is_complete() || !second.is_complete() {
                 continue;
             }
-            let a = self.point_bar(first.x1, first.y1);
-            let b = self.point_bar(first.x2, first.y2);
-            let c = self.point_bar(second.x1, second.y1);
-            let d = self.point_bar(second.x2, second.y2);
+            let shared = first.extend.shared(second.extend);
+            let (a0, a1) = self.line_ends(first, shared, bounds);
+            let (b0, b1) = self.line_ends(second, shared, bounds);
             let mut mesh = Mesh::default();
-            quad(&mut mesh, [a, b, d, c], [rgba(fill.color); 4]);
+            for corners in band_triangles([a0, a1, b1, b0]) {
+                triangle(&mut mesh, corners, rgba(fill.color));
+            }
             paint_mesh(painter, mesh);
         }
     }
@@ -824,10 +866,10 @@ impl PineLayer<'_> {
 
     pub fn draw_lines(&self, painter: &Painter) {
         for line in self.pine.lines.iter().filter(|l| l.is_complete()) {
-            let start = self.point_bar(line.x1, line.y1);
-            let end = self.point_bar(line.x2, line.y2);
-            let (from, to) = extended_line(start, end, line.extend, self.plot);
+            let (start, end) = self.line_ends(line, LineExtend::None, self.plot);
             let width = line.width.max(1) as f32;
+            // Past the edge by its width, so an extended end's own cut stays out of sight.
+            let (from, to) = self.line_ends(line, line.extend, self.plot.expand(width));
             let color = rgba(line.color);
             stroke_path(
                 painter,
@@ -961,11 +1003,7 @@ impl PineLayer<'_> {
             self.count(),
         );
         let candle = self.candles.get(usize::try_from(slot).ok()?)?;
-        Some(if below {
-            self.y(candle.low) + MARKER_OFFSET
-        } else {
-            self.y(candle.high) - MARKER_OFFSET
-        })
+        Some(self.off_candle(candle, below, MARKER_OFFSET))
     }
 
     // MARK: Markers
@@ -1101,12 +1139,7 @@ impl PineLayer<'_> {
                 self.plot.min.y + gap
             };
         }
-        let candle = &self.candles[i];
-        if location.is_below() {
-            self.y(candle.low) + gap
-        } else {
-            self.y(candle.high) - gap
-        }
+        self.off_candle(&self.candles[i], location.is_below(), gap)
     }
 
     /// Where a marker's centre sits vertically. A marker that hangs off a bar keeps its near edge
@@ -1134,12 +1167,7 @@ impl PineLayer<'_> {
                 self.plot.min.y + offset
             };
         }
-        let candle = &self.candles[i];
-        if location.is_below() {
-            self.y(candle.low) + offset
-        } else {
-            self.y(candle.high) - offset
-        }
+        self.off_candle(&self.candles[i], location.is_below(), offset)
     }
 
     // MARK: Strategy trades
@@ -1157,7 +1185,8 @@ impl PineLayer<'_> {
         let end = self.pine.bar_count.saturating_sub(self.tail);
         let first = end.saturating_sub(self.count());
         let visible = |bar: usize| bar >= first && bar < end;
-        let point = |bar: usize, price: f64| self.point_bar(bar as i64, price);
+        let point =
+            |bar: usize, price: f64| Pos2::new(self.x_bar(bar as i64), self.y_of_price(price));
         let (win, loss) = (rgba(WIN_COLOR), rgba(LOSS_COLOR));
         for trade in report
             .trades
@@ -1571,8 +1600,8 @@ mod tests {
     use super::*;
     use crate::pine::outputs::{
         BoxOutput, ColorOutput, FillOutput, HorizontalLine, LabelOutput, LabelStyle, LineExtend,
-        LineOutput, LineStyle, MarkerKind, MarkerOutput, Size, TableCell, TablePosition, TextAlign,
-        YLocation,
+        LineOutput, LineStyle, LinefillOutput, MarkerKind, MarkerOutput, Size, TableCell,
+        TablePosition, TextAlign, YLocation,
     };
 
     fn candles(count: usize) -> Vec<Kline> {
@@ -1642,6 +1671,7 @@ mod tests {
             slot_width: 20.0,
             x_for_index: x,
             y_for: y,
+            price_y: y,
         }
     }
 
@@ -1836,6 +1866,175 @@ mod tests {
         incomplete.lines.push(output.lines[1].clone());
         let layer = self::layer(&incomplete, &candles, &x, &y);
         assert_eq!(shapes_drawn(|painter| layer.draw_lines(painter)), 0);
+    }
+
+    #[test]
+    fn a_linefill_runs_on_only_where_both_its_lines_do() {
+        let candles = candles(5);
+        let (x, y) = (x_of as fn(i64) -> f32, y_of as fn(f64) -> f32);
+        // Both lines run from x 50 to 90 on a plot spanning 0..200, so an extended end of the fill
+        // lies at -200 or 400.
+        let line = |id, price, extend| LineOutput {
+            id,
+            x1: 2,
+            y1: price,
+            x2: 4,
+            y2: price,
+            color: 0,
+            width: 1,
+            style: LineStyle::Solid,
+            extend,
+            time_anchored: false,
+            force_overlay: false,
+        };
+        for (first, second, reach) in [
+            (LineExtend::None, LineExtend::None, (50.0, 90.0)),
+            (LineExtend::Right, LineExtend::None, (50.0, 90.0)),
+            (LineExtend::Left, LineExtend::Right, (50.0, 90.0)),
+            (LineExtend::Right, LineExtend::Right, (50.0, 400.0)),
+            (LineExtend::Left, LineExtend::Both, (-200.0, 90.0)),
+            (LineExtend::Both, LineExtend::Both, (-200.0, 400.0)),
+        ] {
+            let mut output = empty();
+            output.lines = vec![line(1, 150.0, first), line(2, 130.0, second)];
+            output.linefills.push(LinefillOutput {
+                id: 3,
+                line1: 1,
+                line2: 2,
+                color: 0x0000_FFFF,
+            });
+            let layer = layer(&output, &candles, &x, &y);
+            let shapes = shapes_of(|painter| layer.draw_linefills(painter));
+            let [Shape::Mesh(mesh)] = shapes.as_slice() else {
+                panic!("one mesh, not {shapes:?}");
+            };
+            let bounds = mesh.calc_bounds();
+            assert_eq!(
+                (bounds.left(), bounds.right()),
+                reach,
+                "{first:?} with {second:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_linefill_between_lines_running_opposite_ways_matches_tradingview() {
+        let candles = candles(5);
+        let (x, y) = (x_of as fn(i64) -> f32, y_of as fn(f64) -> f32);
+        // Two level lines 20 apart on screen (y 50 and 70), both `extend.right`: one written left
+        // to right runs right, the other, written right to left, runs left.
+        let line = |id, x1, x2, price| LineOutput {
+            id,
+            x1,
+            y1: price,
+            x2,
+            y2: price,
+            color: 0,
+            width: 1,
+            style: LineStyle::Solid,
+            extend: LineExtend::Right,
+            time_anchored: false,
+            force_overlay: false,
+        };
+        let mut output = empty();
+        output.lines = vec![line(1, 2, 4, 150.0), line(2, 4, 2, 130.0)];
+        output.linefills.push(LinefillOutput {
+            id: 3,
+            line1: 1,
+            line2: 2,
+            color: 0x0000_FFFF,
+        });
+        let layer = layer(&output, &candles, &x, &y);
+        let shapes = shapes_of(|painter| layer.draw_linefills(painter));
+        let [Shape::Mesh(mesh)] = shapes.as_slice() else {
+            panic!("one mesh, not {shapes:?}");
+        };
+        // The painted span of the column of pixels at `at`.
+        let span = |at: f32| {
+            let heights = mesh.indices.chunks(3).flat_map(|triangle| {
+                (0..3).filter_map(move |side| {
+                    let a = mesh.vertices[triangle[side] as usize].pos;
+                    let b = mesh.vertices[triangle[(side + 1) % 3] as usize].pos;
+                    ((a.x - at) * (b.x - at) < 0.0)
+                        .then(|| a.y + (b.y - a.y) * (at - a.x) / (b.x - a.x))
+                })
+            });
+            heights.fold((f32::MAX, f32::MIN), |(low, high), y| {
+                (low.min(y), high.max(y))
+            })
+        };
+        // As measured: a third of the gap along the upper line at the right edge, and a third
+        // along the lower line at the left edge.
+        let third = 20.0 / 3.0;
+        for (at, expected) in [(199.9, (50.0, 50.0 + third)), (0.1, (70.0 - third, 70.0))] {
+            let (low, high) = span(at);
+            assert!(
+                (low - expected.0).abs() < 0.1 && (high - expected.1).abs() < 0.1,
+                "at x {at}: {low}..{high}, not {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_extended_box_reaches_the_edge_and_keeps_its_text_by_its_coordinates() {
+        let candles = candles(5);
+        let (x, y) = (x_of as fn(i64) -> f32, y_of as fn(f64) -> f32);
+        // The plot is x 0..200; each box lies several plot widths to one side of it.
+        for (left, right, extend) in [(-60, -50, LineExtend::Right), (60, 70, LineExtend::Left)] {
+            let mut output = empty();
+            output.boxes.push(BoxOutput {
+                id: 1,
+                left,
+                top: 150.0,
+                right,
+                bottom: 130.0,
+                border_color: None,
+                border_width: 0,
+                background_color: Some(0x0000_FFFF),
+                border_style: LineStyle::Solid,
+                extend,
+                text: "zone".into(),
+                text_color: 0xFFFF_FFFF,
+                text_size: Size::Small,
+                text_font_family: FontFamily::Default,
+                text_horizontal_align: TextAlign::Center,
+                text_vertical_align: TextAlign::Center,
+                time_anchored: false,
+                force_overlay: false,
+            });
+            let layer = layer(&output, &candles, &x, &y);
+            let shapes = shapes_of(|painter| layer.draw_boxes(painter));
+            let fill = shapes
+                .iter()
+                .find_map(|shape| match shape {
+                    Shape::Rect(rect) => Some(rect.rect),
+                    _ => None,
+                })
+                .expect("the box's fill");
+            let (reaches, anchored_side) = match extend {
+                LineExtend::Right => (
+                    fill.right() >= layer.plot.right(),
+                    fill.left() == x_of(left),
+                ),
+                _ => (
+                    fill.left() <= layer.plot.left(),
+                    fill.right() == x_of(right),
+                ),
+            };
+            assert!(reaches && anchored_side, "{extend:?}: {fill:?}");
+            let text = shapes
+                .iter()
+                .find_map(|shape| match shape {
+                    Shape::Text(text) => Some(text.visual_bounding_rect()),
+                    _ => None,
+                })
+                .expect("the box's text");
+            let middle = (x_of(left) + x_of(right)) / 2.0;
+            assert!(
+                (text.center().x - middle).abs() < 2.0,
+                "{extend:?}: text at {text:?}, not around {middle}"
+            );
+        }
     }
 
     #[test]
@@ -2282,10 +2481,11 @@ mod tests {
         let shapes = shapes_of(|painter| layer.draw_horizontal_lines(painter));
         assert!(!shapes.is_empty());
         for shape in shapes {
-            let Shape::LineSegment { stroke, .. } = shape else {
-                panic!("a dash is a line segment");
+            let Shape::Path(dash) = shape else {
+                panic!("a dash is a path");
             };
-            assert_eq!(stroke.color, rgba(given), "no extra fade");
+            let expected = egui::epaint::ColorMode::Solid(rgba(given));
+            assert_eq!(dash.stroke.color, expected, "no extra fade");
         }
     }
 
@@ -2531,6 +2731,109 @@ mod tests {
             0,
             "chart-only"
         );
+    }
+
+    /// The script's own scale, far from the chart's prices (a 0-100 oscillator on a 60,000
+    /// chart).
+    fn own_y(value: f64) -> f32 {
+        (400.0 - value * 3.0) as f32
+    }
+
+    #[test]
+    fn what_hangs_off_a_candle_follows_the_price_axis_and_the_scripts_own_values_its_own_scale() {
+        use crate::pine::strategy::{StrategyReport, StrategySettings, Trade};
+        let candles = candles(3);
+        let (x, price) = (x_of as fn(i64) -> f32, y_of as fn(f64) -> f32);
+        let own = own_y as fn(f64) -> f32;
+        let mut output = VisualOutput {
+            bar_count: 3,
+            ..empty()
+        };
+        let label = |yloc, value| LabelOutput {
+            id: 1,
+            x: 1,
+            y: value,
+            text: "go".into(),
+            color: Some(0xFF00_00FF),
+            text_color: 0xFFFF_FFFF,
+            style: LabelStyle::LabelDown,
+            size: Size::Normal,
+            tooltip: None,
+            text_align: TextAlign::Center,
+            yloc,
+            font_family: FontFamily::Default,
+            time_anchored: false,
+            force_overlay: false,
+        };
+        output.labels.push(label(YLocation::AboveBar, f64::NAN));
+        output.labels.push(label(YLocation::BelowBar, f64::NAN));
+        output.labels.push(label(YLocation::Price, 40.0));
+        output.markers.push(MarkerOutput {
+            id: 0,
+            kind: MarkerKind::Shape,
+            title: None,
+            values: vec![true, true, true],
+            character: None,
+            color: 0xFF00_00FF,
+            location: MarkerLocation::BelowBar,
+            style: MarkerShape::Circle,
+            prices: Vec::new(),
+            colors: Vec::new(),
+            size: Size::Small,
+            texts: Vec::new(),
+            text_colors: Vec::new(),
+            offset: 0,
+            show_last: None,
+            display: DISPLAY_PANE,
+            force_overlay: false,
+        });
+        output.strategy = Some(StrategyReport {
+            settings: StrategySettings::default(),
+            trades: vec![Trade {
+                id: 1,
+                is_long: true,
+                quantity: 1.0,
+                entry_bar: 0,
+                entry_price: 100.0,
+                exit_bar: 2,
+                exit_price: 110.0,
+                profit: 10.0,
+                ..Trade::default()
+            }],
+            open_trades: Vec::new(),
+            equity: Vec::new(),
+            open_profit: 0.0,
+            chart: crate::model::ChartKind::Standard,
+        });
+        let mut layer = layer(&output, &candles, &x, &own);
+        layer.price_y = &price;
+        // Above and below a bar hang off the candle, which is on the price axis.
+        assert_eq!(
+            layer.label_y(&output.labels[0]),
+            Some(price(candles[1].high) - MARKER_OFFSET)
+        );
+        assert_eq!(
+            layer.label_y(&output.labels[1]),
+            Some(price(candles[1].low) + MARKER_OFFSET)
+        );
+        // A price the script wrote is a value of the script's own.
+        assert_eq!(layer.label_y(&output.labels[2]), Some(own(40.0)));
+        let below = layer.marker_y(MarkerLocation::BelowBar, &[], 1, 0.0);
+        assert_eq!(below, price(candles[1].low) + MARKER_OFFSET.max(MARKER_GAP));
+        let prices = [None, Some(55.0), None];
+        assert_eq!(
+            layer.marker_y(MarkerLocation::Absolute, &prices, 1, 0.0),
+            own(55.0)
+        );
+        // A trade filled at a price of the chart.
+        let dots: Vec<Pos2> = shapes_of(|painter| layer.draw_strategy_trades(painter))
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Circle(circle) => Some(circle.center),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(dots, [Pos2::new(x_of(2), price(110.0))]);
     }
 
     fn one_candle_output(bar_style: bool, color: Option<u32>, border: Option<u32>) -> VisualOutput {

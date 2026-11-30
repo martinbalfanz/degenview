@@ -1,9 +1,10 @@
 use super::*;
-use crate::model::depth::{
+use degenview_market::venue::depth::Sessions;
+use degenview_market::venue::socket::{Keepalive, Session};
+use degenview_market_core::depth::{
     BookSync, Delta, DiffStream, Levels, Link, Price, Snapshot, SnapshotAndDeltas, View,
 };
-use crate::model::exchange::{Exchange, Market, Venue};
-use crate::service::net::ws::{Keepalive, Session};
+use degenview_market_core::exchange::{Exchange, ExchangeMarket, Market};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn price(text: &str) -> Price {
@@ -43,14 +44,17 @@ impl Scripted {
 }
 
 impl DepthVenue for Scripted {
-    fn session(&self, _symbol: &str) -> Session {
-        Session {
-            url: String::new(),
-            host: String::new(),
-            port: 0,
-            subscribe: Vec::new(),
-            max_data_silence: Duration::from_secs(1),
-            keepalive: Keepalive::Frame,
+    fn sessions(&self, _symbol: &str) -> Sessions {
+        Sessions {
+            book: Session {
+                url: String::new(),
+                host: String::new(),
+                port: 0,
+                subscribe: Vec::new(),
+                max_data_silence: Duration::from_secs(1),
+                keepalive: Keepalive::Frame,
+            },
+            trades: None,
         }
     }
 
@@ -88,6 +92,7 @@ impl DepthVenue for Scripted {
             return Vec::new();
         };
         vec![Event::Book(BookEvent::Delta(Delta {
+            previous: None,
             first,
             last,
             levels: levels("99", "101"),
@@ -222,7 +227,7 @@ fn a_tick_size_is_learned_and_an_unlisted_market_is_marked_so() {
 #[test]
 fn each_exchange_judges_its_book_by_its_own_rules() {
     let market = |exchange| DepthMarket {
-        venue: Venue {
+        venue: ExchangeMarket {
             exchange,
             market: Market::Spot,
         },
@@ -238,18 +243,22 @@ fn each_exchange_judges_its_book_by_its_own_rules() {
 #[test]
 #[ignore = "needs the network"]
 fn live_books_fill() {
-    for exchange in [Exchange::Binance, Exchange::Bybit] {
+    for (exchange, kind) in [
+        (Exchange::Binance, Market::Spot),
+        (Exchange::Binance, Market::Perpetual),
+        (Exchange::Bybit, Market::Spot),
+    ] {
         let market = DepthMarket {
-            venue: Venue {
+            venue: ExchangeMarket {
                 exchange,
-                market: Market::Spot,
+                market: kind,
             },
             symbol: "BTCUSDT".to_owned(),
         };
         let record = Arc::new(Mutex::new(new_record(&market)));
         let lease = Lease::default();
         lease.renew(Duration::from_secs(120));
-        let feed = DepthFeed::start(market, Arc::clone(&record), lease, Arc::new(|| {}));
+        let feed = DepthFeed::start(market, Arc::clone(&record), lease, Notify::new(|| {}));
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
         let shown = loop {
             std::thread::sleep(Duration::from_millis(500));
@@ -270,17 +279,18 @@ fn live_books_fill() {
         );
         assert!(bid < ask, "a crossed book");
         let trade = shown.tape.trades[0];
+        let places = shown.tick.decimals() as usize;
         println!(
-            "{}: tick {}, best bid {} ask {}, last trade {} x {} ({:?}), {} rows around {}",
+            "{}: tick {:.places$}, best bid {:.places$} ask {:.places$}, last trade {:.places$} x {} ({:?}), {} rows around {:.places$}",
             exchange.name(),
-            shown.tick.format(shown.tick.decimals()),
-            bid.format(shown.tick.decimals()),
-            ask.format(shown.tick.decimals()),
-            trade.price.format(shown.tick.decimals()),
+            shown.tick.as_f64(),
+            bid.as_f64(),
+            ask.as_f64(),
+            trade.price.as_f64(),
             trade.size,
             trade.taker,
             shown.ladder.rows.len(),
-            shown.ladder.centre().unwrap().format(shown.tick.decimals()),
+            shown.ladder.centre().unwrap().as_f64(),
         );
         // Let the diffs flow for a while: the book must stay uncrossed.
         for _ in 0..20 {

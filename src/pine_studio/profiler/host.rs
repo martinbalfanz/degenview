@@ -133,7 +133,7 @@ impl PineStudio {
         config.libraries = Box::new(LibraryRegistry);
         config.security_data = Some(Box::new(
             crate::host::pine::SessionSecurityDataProvider::new(
-                crate::model::market::yahoo_session::snapshot(),
+                crate::model::yahoo::session::snapshot(),
             ),
         ));
         let ctx = ctx.clone();

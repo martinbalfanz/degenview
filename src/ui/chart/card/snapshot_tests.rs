@@ -20,6 +20,7 @@ pub(super) fn input(harness: &Harness, include_trading: bool) -> SnapshotInput<'
         images: None,
         hide_all_drawings: false,
         replay_active: harness.replay_active,
+        countdown: harness.card.countdown,
         include_trading,
         frame: SnapshotFrame::default(),
     }
@@ -116,6 +117,58 @@ fn a_plain_chart_snapshot_paints_what_the_live_chart_paints() {
         Vec::<String>::new(),
         "nothing the snapshot lacks"
     );
+}
+
+fn counting(remaining_ms: i64) -> crate::model::chart::countdown::Countdown {
+    crate::model::chart::countdown::Countdown {
+        close_ms: 1_000_000 + remaining_ms,
+        remaining_ms,
+    }
+}
+
+#[test]
+fn a_countdown_snapshots_as_the_live_chart_draws_it() {
+    let mut harness = Harness::new(ChartCanvas::default());
+    harness.card.set_countdown(Some(counting(125_000)));
+    let (live, rect) = settled(&mut harness);
+    let snapshot = snapshot_shapes(&harness, rect, false);
+    assert!(
+        snapshot
+            .iter()
+            .any(|clipped| describe(&clipped.shape).contains("02:05")),
+        "the picture carries the countdown"
+    );
+    let (only_live, only_snapshot) = differences(&live, &snapshot);
+    assert_eq!(only_snapshot, Vec::<String>::new());
+    assert_eq!(only_live, Vec::<String>::new());
+}
+
+#[test]
+fn a_snapshot_keeps_the_countdown_it_was_taken_with() {
+    let mut harness = Harness::new(ChartCanvas::default());
+    harness.card.set_countdown(Some(counting(125_000)));
+    let (_, rect) = settled(&mut harness);
+    let frozen = input(&harness, false).countdown;
+    // The bar closes and the chart counts a new one while the picture is being made.
+    harness.card.set_countdown(Some(counting(299_000)));
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
+            ..Default::default()
+        },
+        |ui| {
+            let mut later = input(&harness, false);
+            later.countdown = frozen;
+            harness
+                .card
+                .paint_snapshot(&ui.painter_at(rect), rect, &later)
+                .expect("a chart to paint");
+        },
+    );
+    output.textures_delta.clear();
+    let painted: String = output.shapes.iter().map(|c| describe(&c.shape)).collect();
+    assert!(painted.contains("02:05") && !painted.contains("04:59"));
 }
 
 #[test]
@@ -306,6 +359,61 @@ fn script_labels_lines_boxes_shapes_and_tables_snapshot_as_they_draw() {
             .any(|shape| shape.contains("table text")),
         "the table is drawn"
     );
+}
+
+const SCALE_NONE_VISUALS: &str = "//@version=6
+indicator(\"Hidden scale\", overlay = true, scale = scale.none)
+plot(close * 20)
+if bar_index % 25 == 0
+    label.new(bar_index, close * 20, \"mark\")
+    box.new(bar_index, close * 21, bar_index + 3, close * 19)
+";
+
+#[test]
+fn a_scale_none_overlay_snapshots_as_it_draws() {
+    let mut harness = Harness::new(ChartCanvas::default());
+    let id = harness
+        .card
+        .add_pine_instance(None, "Hidden scale", SCALE_NONE_VISUALS);
+    wait_for_run(&mut harness, id);
+    let output = harness.card.pine_visual_for_tests(id);
+    assert!(output.labels > 0 && output.boxes > 0, "{output:?}");
+    same_as_live(&mut harness, false);
+}
+
+/// An overlay far from the price, on the price axis and on `scale.none`, written as PNGs for a
+/// person to look at: the candles keep their range and the overlay is fitted to the plot.
+#[test]
+#[ignore = "writes images for a person to look at"]
+fn gallery_of_a_scale_none_overlay() {
+    let Some(dir) = std::env::var_os("DEGENVIEW_GALLERY_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    for (name, scale) in [("scale-shared", ""), ("scale-none", ", scale = scale.none")] {
+        let mut harness = Harness::new(ChartCanvas::default());
+        let source = format!(
+            "//@version=6
+indicator(\"Hidden scale\", overlay = true{scale})
+plot(close * 20, \"x20\", color.orange)
+"
+        );
+        let id = harness
+            .card
+            .add_pine_instance(None, "Hidden scale", &source);
+        wait_for_run(&mut harness, id);
+        settled(&mut harness);
+        let size = harness.card.snapshot_size();
+        let dimensions =
+            SnapshotDimensions::fit(size.x, size.y, SnapshotScale::X2).expect("a size");
+        let scene = harness
+            .card
+            .snapshot_scene(&input(&harness, false), dimensions, Color32::BLACK)
+            .expect("a scene");
+        let image = crate::service::snapshot::raster::rasterize(&scene).expect("drawn");
+        let png = crate::service::snapshot::export::encode_png(&image).expect("encoded");
+        std::fs::write(dir.join(format!("{name}.png")), png).expect("written");
+    }
 }
 
 const TOOLTIP_VISUALS: &str = "//@version=6
@@ -1914,4 +2022,93 @@ fn gallery_of_a_script() {
         .expect("drawn");
     let png = crate::service::snapshot::export::encode_png(&image).expect("a PNG");
     std::fs::write(std::path::PathBuf::from(dir).join("script.png"), png).expect("written");
+}
+
+#[test]
+fn a_forced_overlay_plot_is_listed_once_in_the_table() {
+    for declaration in [
+        "indicator(\"P\")",
+        "indicator(\"H\", overlay = true, scale = scale.none)",
+    ] {
+        let mut harness = Harness::new(ChartCanvas::default());
+        let id = harness.card.add_pine_instance(
+            None,
+            "S",
+            &format!(
+                "//@version=6
+{declaration}
+plot(1.0, \"own\")
+plot(close, \"forced\", force_overlay = true)
+"
+            ),
+        );
+        wait_for_run(&mut harness, id);
+        harness.card.table_wanted = true;
+        settled(&mut harness);
+        let feed = harness.card.table_feed.as_ref().expect("a table");
+        let titles: Vec<&str> = feed
+            .extras
+            .iter()
+            .map(|extra| extra.title.as_str())
+            .collect();
+        assert_eq!(titles, ["S: own", "S: forced"], "{declaration}");
+    }
+}
+
+#[test]
+fn label_tooltips_of_a_scale_none_overlay_are_where_the_labels_are_drawn() {
+    // One label at a value of the script's own scale, one hanging off its candle.
+    for (what, label) in [
+        (
+            "on its own scale",
+            "label.new(bar_index - 20, 50.0, \"mark\", tooltip = \"the tip\")",
+        ),
+        (
+            "over its bar",
+            "label.new(bar_index - 20, na, \"mark\", yloc = yloc.abovebar, tooltip = \"the tip\")",
+        ),
+    ] {
+        let mut harness = Harness::new(ChartCanvas::default());
+        let source = format!(
+            "//@version=6
+indicator(\"Tips\", overlay = true, scale = scale.none)
+plot(50 + 40 * math.sin(bar_index / 5.0))
+if barstate.islast
+    {label}
+"
+        );
+        let id = harness.card.add_pine_instance(None, "Tips", &source);
+        wait_for_run(&mut harness, id);
+        harness.ctx.all_styles_mut(|style| {
+            style.interaction.tooltip_delay = 0.0;
+            style.interaction.show_tooltips_only_when_still = false;
+        });
+        settled(&mut harness);
+        let (shapes, rect) = settled(&mut harness);
+        let at = super::canvas_tests::gather(&shapes)
+            .texts
+            .iter()
+            .find(|(_, text, _)| text == "mark")
+            .map(|(pos, ..)| *pos)
+            .unwrap_or_else(|| panic!("{what}: the label is drawn"));
+        assert!(rect.contains(at), "{what}: {at:?} in {rect:?}");
+        let shows_tip = |harness: &mut Harness, at: Pos2| {
+            harness.pointer = Some(at);
+            let mut last = harness.frame();
+            for _ in 0..3 {
+                last = harness.frame();
+            }
+            dumped(&last.0)
+                .iter()
+                .any(|shape| shape.contains("the tip"))
+        };
+        assert!(
+            shows_tip(&mut harness, at),
+            "{what}: over the label at {at:?}"
+        );
+        assert!(
+            !shows_tip(&mut harness, at + eframe::egui::vec2(0.0, 90.0)),
+            "{what}: away from it"
+        );
+    }
 }

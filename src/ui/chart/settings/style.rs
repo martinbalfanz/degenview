@@ -3,7 +3,6 @@
 //! setting that means nothing for the type on screen is not offered.
 
 use crate::i18n::tr;
-use crate::model::DataSource;
 use crate::model::chart::kind::{
     AreaSettings, BarSettings, BaselineSettings, CandleSettings, ChartGroup, ChartType,
     ColumnSettings, ConstructionSource, HlcAreaSettings, LineDash, LineSettings, PriceSource,
@@ -14,6 +13,7 @@ use crate::ui::chart::series::{HLC_FILL_ALPHA, color as paint_color, line_defaul
 use crate::ui::icons::Icon;
 use crate::ui::kit;
 use crate::ui::settings::card;
+use degenview_market_core::DataSource;
 use eframe::egui::{self, Id, Ui, color_picker::Alpha, vec2};
 
 type Pair = (Rgba, Rgba);
@@ -57,7 +57,7 @@ pub fn show(
         }
     };
     if let Some(index) = card::card(ui, Icon::BarChart, tr!("Style"), Some(hint), |ui| {
-        kit::menu_picker(ui, 170.0, &labels, selected, true)
+        kit::menu_picker_fitted(ui, 170.0, &labels, selected, true)
     }) {
         card.set_chart_type(types[index]);
     }

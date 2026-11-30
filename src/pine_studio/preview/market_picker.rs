@@ -3,9 +3,8 @@
 
 use super::{PreviewMarket, PreviewState};
 use crate::i18n::tr;
-use crate::model::DataSource;
 use crate::service::work_queue::{self, PendingAll};
-use crate::service::{self, SearchResult};
+use crate::service::{self};
 use crate::ui::icons::{self, Icon};
 use crate::ui::kit::loading::LoadingIndicator;
 use crate::ui::{
@@ -13,6 +12,8 @@ use crate::ui::{
     kit::{self, source_logo},
     theme,
 };
+use degenview_market::venue::search::SearchResult;
+use degenview_market_core::DataSource;
 use eframe::egui::{
     self, Align, Color32, CursorIcon, Id, Layout, Margin, Rect, Response, RichText, Sense, Stroke,
     Ui, Vec2, pos2, vec2,
@@ -500,10 +501,8 @@ fn drive_search(picker: &mut Picker, ctx: &egui::Context) {
     };
     let searches = sources.into_iter().map(|source| {
         let query = query.clone();
-        work_queue::start_search(source, Some(ctx), move || {
-            service::for_source(source)
-                .search_tickers(&query)
-                .unwrap_or_default()
+        work_queue::start_search(source, Some(ctx.into()), move || {
+            service::search(source, &query).unwrap_or_default()
         })
     });
     picker.search = Some(PendingAll::new(searches));

@@ -5,9 +5,10 @@ use std::collections::HashSet;
 
 use super::fast_hash::FastMap;
 use super::types::RuntimeFunction;
-use crate::model::Kline;
 use crate::pine::compiler::program::{CompiledProgram, Import};
 use crate::pine::syntax::ast::{EnumMember, Expression, Parameter, Statement, TypeField};
+use degenview_market_core::Kline;
+use degenview_market_core::market::bucket::Grid;
 
 /// What `Session::evaluate` returns: the output and every bar's flags.
 #[cfg(test)]
@@ -55,6 +56,13 @@ pub trait SecurityDataProvider: Send {
     fn candles_over(&self, key: &SecurityKey, chart: ChartSpan) -> Option<Vec<Kline>> {
         let _ = chart;
         self.candles(key)
+    }
+
+    /// Where `symbol`'s market cuts its buckets, so a higher timeframe of it closes where its
+    /// candles do (a stock's day at the close, not at midnight). The UTC grid unless said.
+    fn grid(&self, symbol: &str) -> Grid {
+        let _ = symbol;
+        Grid::Utc
     }
 }
 

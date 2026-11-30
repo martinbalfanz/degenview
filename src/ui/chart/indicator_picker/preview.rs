@@ -6,12 +6,13 @@
 use crate::host::pine::batch::{BatchRun, Finished};
 use crate::model::indicators::catalog::{CatalogEntry, EntryKey};
 use crate::model::pine::bundled;
-use crate::model::{BuiltIn, Kline, bollinger, ema, supertrend_flips};
+use crate::model::{BuiltIn, bollinger, ema, supertrend_flips};
 use crate::pine::compiler::program::{SymbolInfo, VisualOutput};
 use crate::pine::outputs::{MarkerLocation, PlotStyle};
 use crate::pine::syntax::token::Diagnostic;
 use crate::ui::pine::geometry::rgba;
 use crate::ui::theme;
+use degenview_market_core::Kline;
 use eframe::egui::{self, Color32, Painter, Pos2, Rect, Shape, Stroke, pos2};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -431,8 +432,13 @@ mod tests {
                 &HashMap::new(),
             );
             let preview = pine(&output, failure.as_ref())
-                .unwrap_or_else(|| panic!("{} has no preview", indicator.name));
-            assert_eq!(preview.overlay, indicator.overlay, "{}", indicator.name);
+                .unwrap_or_else(|| panic!("{} has no preview", indicator.name.msgid()));
+            assert_eq!(
+                preview.overlay,
+                indicator.overlay,
+                "{}",
+                indicator.name.msgid()
+            );
             if indicator.id == "williams-fractals" {
                 assert!(!preview.marks.is_empty(), "fractals are marks");
             } else {
@@ -442,7 +448,7 @@ mod tests {
                         .iter()
                         .any(|line| line.values.iter().flatten().count() > 10),
                     "{} drew a line with almost no values",
-                    indicator.name
+                    indicator.name.msgid()
                 );
             }
         }

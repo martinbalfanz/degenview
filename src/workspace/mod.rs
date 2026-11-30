@@ -1,17 +1,13 @@
 use crate::clock::now_ms;
 use crate::host::paper::PaperHost;
 use crate::host::portfolio::card::PortfolioCardEnv;
-use crate::lock::lock;
 use crate::model::alert::PriceAlert;
 use crate::model::chart::sync::SyncHub;
 use crate::model::tab::link::LinkColor;
 use crate::model::tab::title::{MAX_CUSTOM_TITLE_CHARS, TabChart};
 use crate::model::watchlist::WatchlistInstrument;
-use crate::model::{
-    BuiltIn, ChartColumn, ChartSyncSettings, DataSource, Drawing, DrawingCommand, InstrumentId,
-    Timeframe,
-};
-use crate::service::market::live::LiveFeed;
+use crate::model::{BuiltIn, ChartColumn, ChartSyncSettings, Drawing, DrawingCommand};
+use crate::service::live::LiveFeed;
 use crate::service::watchlist_quotes::{WatchlistQuoteBook, WatchlistQuoteCoordinator};
 use crate::store::SharedStore;
 use crate::store::watchlist::WatchlistStore;
@@ -27,6 +23,8 @@ use alerts::AlertUi;
 use chart::context::ContextState;
 use chart::snapshot::SnapshotState;
 use chart::{Chart, displayed_candles};
+use degenview_market_core::lock::lock;
+use degenview_market_core::{DataSource, InstrumentId, Listing, Timeframe};
 use drawing::is_lockable;
 use drawing::tools::DrawingTools;
 use eframe::egui;
@@ -58,6 +56,7 @@ mod tab_link;
 mod test_support;
 mod toolbar;
 mod trade;
+mod tradingview;
 mod undo;
 mod watchlist;
 
@@ -88,6 +87,8 @@ pub enum WorkspaceAction {
     OpenWebhookSettings,
     /// Open Settings on the Alpaca page (the symbol picker's "Stocks need an Alpaca key" notice).
     OpenAlpacaSettings,
+    /// Open Settings on the Oanda page (the symbol picker's "Set up Oanda to search forex" notice).
+    OpenOandaSettings,
     /// Open Settings on the Brokers page (the live trading panel).
     OpenBrokerSettings,
     /// Open Settings on the Snapshots page (the camera menu's "Configure Snapshots…").
@@ -107,6 +108,8 @@ pub enum WorkspaceAction {
         baseline: Option<f64>,
     },
     OpenWatchlistInNewTab(WatchlistInstrument),
+    /// An import added Pine scripts to the library, which iCloud Sync should look at.
+    ScriptsImported,
 }
 
 /// What a saved workspace holds for one chart (defined in `model`; re-exported so the store and
@@ -164,7 +167,7 @@ pub struct ChartWorkspace {
     symbol_picker: SymbolPicker,
     /// How portfolio cards reach the app's portfolios; set by the window that draws this tab.
     card_env: Option<PortfolioCardEnv>,
-    live_feeds: HashMap<DataSource, LiveFeed>,
+    live_feeds: HashMap<Listing, LiveFeed>,
     /// The candles of every overlay market on this workspace's charts, fetched once per market.
     overlay_hub: overlay::OverlayHub,
     settings_chart: Option<u64>,
@@ -215,6 +218,8 @@ pub struct ChartWorkspace {
     grid_drag: ui::workspace::grid_drop::GridDrag,
     /// Choosing what a content tool places: the picture that waits, the sheet, the worker.
     content: drawing::content::ContentFlow,
+    /// The TradingView import, while its sheet is open.
+    tradingview: Option<crate::host::tradingview::TradingViewImport>,
 }
 
 impl ChartWorkspace {
@@ -332,6 +337,7 @@ impl ChartWorkspace {
             layout: LayoutSession::default(),
             grid_drag: ui::workspace::grid_drop::GridDrag::default(),
             content: drawing::content::ContentFlow::default(),
+            tradingview: None,
         }
     }
 
@@ -462,7 +468,7 @@ impl ChartWorkspace {
             return self
                 .layout
                 .active_view_name()
-                .unwrap_or("New tab")
+                .unwrap_or(crate::i18n::tr!("New tab"))
                 .to_owned();
         };
         if chart.card.is_some() {
@@ -559,7 +565,7 @@ impl ChartWorkspace {
     /// read their history. A pending Yahoo fetch can complete without opening
     /// the tab; regular periodic refresh remains owned by the visible chart.
     pub(crate) fn sync_yahoo_session(&mut self, ctx: &egui::Context) -> bool {
-        let policy = crate::model::market::yahoo_session::snapshot();
+        let policy = crate::model::yahoo::session::snapshot();
         let mut changed = false;
         for chart in &mut self.charts {
             chart.chart.sync_pine_session(policy);
@@ -593,19 +599,8 @@ impl ChartWorkspace {
         let ctx = ui.ctx().clone();
         // Everything below the tab strip: the favorites bar may be moved over all of it.
         let window = ui.max_rect();
-        let timeframe = self.timeframe;
         self.sync_yahoo_session(&ctx);
-        for chart in &mut self.charts {
-            chart.receive_fetch(timeframe);
-            chart.receive_older(timeframe);
-            chart.request_older(timeframe, &ctx);
-            if chart.refresh_due() {
-                chart.fetch(timeframe, &ctx);
-            }
-        }
-        self.tick_link_probation(&ctx);
-        self.tick_overlays(&ctx);
-        self.update_live_feeds(&ctx);
+        self.update_market_data(&ctx);
         {
             let mut host = lock(paper);
             self.sync_paper_quotes(&mut host);
@@ -708,11 +703,7 @@ impl ChartWorkspace {
         }
 
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(ui::theme::background())
-                    .inner_margin(egui::Margin::same(10)),
-            )
+            .frame(egui::Frame::new().fill(ui::theme::background()))
             .show(ui, |ui| self.render_grid(ui, &mut lock(paper), window));
         if let Some(item) = self.watchlist_pane.take_new_tab_request() {
             actions.push(WorkspaceAction::OpenWatchlistInNewTab(item));
@@ -722,6 +713,7 @@ impl ChartWorkspace {
         }
 
         actions.extend(self.show_symbol_picker(&ctx));
+        self.show_tradingview_import(&ctx, &mut actions);
         if self.indicator_picker.is_open() {
             let target = self.indicator_target();
             match self.indicator_picker.show(&ctx, target.as_ref()) {
@@ -780,7 +772,10 @@ mod tests {
     #[test]
     fn closing_the_sidebar_stops_its_quote_demand_at_once() {
         let workspace = empty_workspace(1);
-        let btc = crate::model::InstrumentId::new(crate::model::DataSource::Binance, "BTCUSDT");
+        let btc = degenview_market_core::InstrumentId::new(
+            degenview_market_core::DataSource::Binance,
+            "BTCUSDT",
+        );
         workspace
             .quote_coordinator
             .set_sidebar_demand(workspace.id, vec![btc], true);

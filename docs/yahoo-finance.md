@@ -1,6 +1,19 @@
 # Yahoo Finance provider (development branch)
 
-This branch begins with a native, keyless Yahoo client in `service::market::yahoo`. It follows Wickline's chart, search and spark endpoints and two-host transport. It uses the app's existing proxy-aware, bounded HTTP client; it does not require Node, an API key or new dependencies.
+The keyless Yahoo venue lives in `crates/market/src/yahoo`. It uses Wickline's chart, search and spark endpoints and two-host transport through the shared HTTP port. It uses the app's proxy-aware transport and needs no API key or additional dependency.
+
+## Maintaining the branch
+
+Keep local Yahoo changes on `feat/yahoo-finance` and integrate upstream with merge commits. Each merge records the upstream revision already incorporated, so the next merge deals with changes since that revision. Run these commands from a clean checkout of the feature branch.
+
+```sh
+git fetch upstream main
+git merge --no-edit upstream/main
+cargo test --locked -p degenview-market-core -p degenview-market
+cargo test --locked -p degenview --lib
+```
+
+Wire formats, request planning, REST cooldown and socket subscriptions belong to the venue. Pure symbol identity, timeframe selection and session boundaries belong to `degenview-market-core`. The app owns saved preferences, cache identity, quote validation and rendering. Candle requests carry the captured session through the common venue API, including cache refreshes and historical pages. Start venue changes with the fake HTTP and clock ports, then use the ignored wiring tests for live checks.
 
 The client deliberately keeps original UTC timestamps, optional volume, exchange timezone, currency and quote timestamps. It does not use a present-day UTC offset to reconstruct historical sessions, substitute zero for absent volume, fabricate candles or silently retry HTTP 429 through another hostname. The exchange's native data may be delayed. These endpoints are unofficial and their availability, limits and usage terms need verification before release.
 
@@ -117,9 +130,9 @@ A newer observed intraday bucket can now be drawn across a session gap as a sing
 
 Extended-hours intraday US equity/ETF charts shade the premarket portion of actual bar slots with a subtle orange tint and after-hours with purple. Shading follows standard New York weekday hours and historical DST, including mixed buckets and the observed provisional tail; regular-only and daily/longer charts remain unshaded. Holidays and early closes are not modeled by this visual guide.
 
-P3 diagnostics (test-only): `cargo test --lib live_yahoo_native_hourly_ -- --ignored --nocapture --test-threads=1` compares NVDA raw 60m and 15m in both session modes and probes a seven-day window roughly 700 days back. Six bounded requests in total. The printed offsets and OHLCV comparison counts are evidence for choosing a native hourly grid; they do not enable native hourly production history. Existing hourly charts still use 15m folds.
+The original P3 diagnostics compared raw NVDA 60m and 15m in both session modes and probed a seven-day window roughly 700 days back. The branch history keeps those diagnostic probes. The current venue suite tests decoded rows and period shaping offline.
 
-Owner's live NVDA diagnostics confirmed a ~700-day-old sample in both modes, regular :30 UTC starts and pre/post :00 UTC starts. A test-only candidate shapes native bars using actual historical trading periods and clips final bars to session ends; `cargo test --lib live_yahoo_native_hourly_shape_contract -- --ignored --nocapture` checks recent, old and early-close metadata coverage. No production plan changes until this contract is verified.
+Owner's live NVDA diagnostics confirmed a ~700-day-old sample in both modes, regular :30 UTC starts and pre/post :00 UTC starts. The production adapter shapes native bars using vendor trading periods and clips final bars to session ends. Run `cargo test -p degenview --lib live_yahoo_native_hourly_production_pages -- --ignored --nocapture` to check current latest and older history through the app.
 
 The early-close probe exposed an additional regular-only row timestamped exactly at the metadata-confirmed 13:00 ET close on 2025-11-28. The candidate discards ambiguous exact-close rows rather than introducing an extra regular candle or absorbing potentially extended OHLCV. Only an explicitly flat zero-volume close print may correct the adjacent final candle, without changing volume. The same timestamp remains a valid postmarket open when extended history includes that period. Pending live revalidation.
 

@@ -9,15 +9,16 @@ mod preview;
 mod sections;
 
 use super::indicator_strip::Action;
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_n};
+use crate::model::IndicatorConfig;
 use crate::model::indicators::catalog::{self, CatalogEntry, EntryKey, Family, Origin};
 use crate::model::pine::bundled;
-use crate::model::{DataSource, IndicatorConfig};
 use crate::store::SharedStore;
 use crate::ui::icons::{self, Icon};
 use crate::ui::kit::{self, MEDIUM, SEMIBOLD, size};
 use crate::ui::pine::script_catalog;
 use crate::ui::theme;
+use degenview_market_core::DataSource;
 use eframe::egui::{
     self, Color32, Id, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
@@ -780,7 +781,7 @@ impl IndicatorPicker {
             done = kit::sheet_button(ui, tr!("Done"), true, true).clicked();
             ui.add_space(8.0);
             ui.label(kit::text(
-                tr!("{count} shown", count = shown),
+                tr_n!(shown, "{count} shown", "{count} shown"),
                 size::SUBHEADLINE,
                 kit::REGULAR,
                 theme::text_tertiary(),

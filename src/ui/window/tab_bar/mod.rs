@@ -7,7 +7,6 @@ use super::tab_link_menu;
 use super::update_indicator;
 use crate::host::update::UpdateView;
 use crate::i18n::tr;
-use crate::model::InstrumentId;
 use crate::model::tab;
 use crate::model::tab::title::{Detail, TabChart, TabTitleStyle};
 use crate::model::tab::windows::{TabId, WindowId};
@@ -16,6 +15,7 @@ use crate::ui::icons::{self, Icon};
 use crate::ui::kit;
 use crate::ui::shortcut;
 use crate::ui::theme;
+use degenview_market_core::InstrumentId;
 use eframe::egui::{self, Id, Rect, Sense, Ui, Vec2, pos2, vec2};
 use geometry::close_rect;
 use menu::menu_rows;
@@ -583,7 +583,7 @@ impl TabBar<'_> {
         let rows = menu_rows().map(|label| (label, None));
         // The Tab Linking section at the bottom has a width of its own.
         let section = if tab.linkable {
-            tab_link_menu::WIDTH
+            tab_link_menu::width(ui)
         } else {
             0.0
         };
