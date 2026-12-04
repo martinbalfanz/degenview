@@ -92,6 +92,7 @@ pub fn source_id(source: DataSource) -> &'static str {
         DataSource::DexScreener => "dexscreener",
         DataSource::Alpaca => "alpaca",
         DataSource::Oanda => "oanda",
+        DataSource::Yahoo => "yahoo",
         DataSource::Polymarket => "polymarket",
         DataSource::Kalshi => "kalshi",
         DataSource::CoinMarketCap => "coinmarketcap",
@@ -203,6 +204,7 @@ fn volume_unit(kind: VolumeKind) -> &'static str {
     match kind {
         VolumeKind::QuoteCurrency => "quote_currency",
         VolumeKind::Shares => "shares",
+        VolumeKind::Contracts => "contracts",
         VolumeKind::Base => "base",
     }
 }
@@ -210,6 +212,7 @@ fn volume_unit(kind: VolumeKind) -> &'static str {
 fn status(freshness: Freshness) -> &'static str {
     match freshness {
         Freshness::Live => "live",
+        Freshness::Delayed => "delayed",
         Freshness::Stale => "stale",
         Freshness::MarketClosed => "market_closed",
         Freshness::Unavailable => "unavailable",

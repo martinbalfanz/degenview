@@ -17,6 +17,7 @@ pub enum DataSource {
     CoinGecko,
     DexScreener,
     Alpaca,
+    Yahoo,
     Oanda,
     Polymarket,
     Kalshi,
@@ -36,6 +37,7 @@ impl DataSource {
             Self::CoinGecko => "CoinGecko",
             Self::DexScreener => "DEXScreener",
             Self::Alpaca => "Alpaca (IEX)",
+            Self::Yahoo => "Yahoo Finance",
             Self::Oanda => "Oanda",
             Self::Polymarket => "Polymarket",
             Self::Kalshi => "Kalshi",
@@ -56,6 +58,7 @@ impl DataSource {
             Self::CoinGecko => "COINGECKO",
             Self::DexScreener => "DEXSCREENER",
             Self::Alpaca => "ALPACA",
+            Self::Yahoo => "YAHOO",
             Self::Oanda => "OANDA",
             Self::Polymarket => "POLYMARKET",
             Self::Kalshi => "KALSHI",
@@ -64,7 +67,7 @@ impl DataSource {
     }
 
     /// Every source, in the order the pickers list them.
-    pub const ALL: [DataSource; 14] = [
+    pub const ALL: [DataSource; 15] = [
         DataSource::Binance,
         DataSource::Coinbase,
         DataSource::Okx,
@@ -75,6 +78,7 @@ impl DataSource {
         DataSource::CoinGecko,
         DataSource::DexScreener,
         DataSource::Alpaca,
+        DataSource::Yahoo,
         DataSource::Oanda,
         DataSource::Polymarket,
         DataSource::Kalshi,
@@ -100,7 +104,7 @@ impl DataSource {
     pub fn settle_delay_ms(self) -> Option<i64> {
         const SECOND: i64 = 1_000;
         match self {
-            Self::CoinGecko => None,
+            Self::CoinGecko | Self::Yahoo => None,
             Self::Coinbase => Some(240 * SECOND),
             Self::DexScreener => Some(180 * SECOND),
             Self::Binance | Self::Okx | Self::Kraken | Self::Bybit | Self::Gate | Self::Mexc => {
@@ -131,6 +135,7 @@ impl DataSource {
                 | Self::Mexc
                 | Self::DexScreener
                 | Self::Alpaca
+                | Self::Yahoo
                 | Self::Oanda
         )
     }

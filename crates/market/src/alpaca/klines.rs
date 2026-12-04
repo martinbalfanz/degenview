@@ -84,6 +84,7 @@ impl CandleSource for Alpaca {
             symbol,
             timeframe,
             span,
+            ..
         } = *request;
         let plan = plan(DataSource::Alpaca, timeframe)?;
         let requested = plan.base_count(span.count()).min(MAX_BARS);

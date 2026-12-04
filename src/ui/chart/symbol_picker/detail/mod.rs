@@ -10,7 +10,7 @@ mod related;
 
 use super::dashboards::{Tile, TilePick};
 use super::describe;
-use super::search::{market_kind, trading_kind};
+use super::search::trading_kind;
 use super::{Item, PickKind, predictions};
 use crate::format;
 use crate::i18n::{tr, tr_n};
@@ -125,6 +125,7 @@ fn market(
         fit.price.min,
         fit.price.width(),
         result.source,
+        &result.full_symbol,
         detail.quote,
     );
 
@@ -400,6 +401,7 @@ fn price_line(
     at: Pos2,
     width: f32,
     source: DataSource,
+    symbol: &str,
     quote: Option<&WatchlistQuote>,
 ) -> f32 {
     let Some(last) = quote.and_then(|quote| quote.last) else {
@@ -415,6 +417,19 @@ fn price_line(
         ui.painter().galley(at, galley, theme::text_secondary());
         return height.max(40.0);
     };
+    let forex = source
+        .yahoo_derivative(symbol)
+        .is_some_and(|market| !market.has_volume());
+    let mut price_text = if forex {
+        format!("{last:.5}")
+    } else {
+        amount(source, last)
+    };
+    if let Some(market) = source.yahoo_market(symbol) {
+        price_text.push_str(&format!(" {}", market.currency()));
+    } else if let Some(market) = source.yahoo_derivative(symbol) {
+        price_text.push_str(&format!(" {}", market.currency()));
+    }
     let price = kit::digits(
         ui,
         &amount(source, last),
@@ -431,7 +446,13 @@ fn price_line(
     {
         let color = change_color(percent);
         let room = (width - price_width - 12.0).max(40.0);
-        let moved = quote.change.map(|change| signed(change, last, source));
+        let moved = quote.change.map(|change| {
+            if forex {
+                format!("{change:+.5}")
+            } else {
+                signed(change, last, source)
+            }
+        });
         let text = change_text(moved, &signed_percent(percent), |text| {
             kit::digits(ui, text, 15.0, MEDIUM, color, f32::INFINITY)
                 .size()
@@ -449,6 +470,13 @@ fn price_line(
 /// Whether the market trades now: crypto around the clock, a share when its market is open.
 /// `None` while a share's market has not said.
 fn status(result: &SearchResult, quote: Option<&WatchlistQuote>) -> Option<(&'static str, bool)> {
+    if result.source == DataSource::Yahoo {
+        return match quote.map(|quote| quote.freshness) {
+            Some(Freshness::Stale) => Some((tr!("Stale"), false)),
+            Some(Freshness::Delayed) => Some((tr!("Prices may be delayed"), false)),
+            _ => None,
+        };
+    }
     if MarketHours::for_source(result.source) == MarketHours::UsStock {
         return match quote.map(|quote| quote.freshness) {
             Some(Freshness::Live) => Some((tr!("Market open"), true)),
@@ -501,7 +529,7 @@ fn listing_line(ui: &Ui, line: Rect, result: &SearchResult, quote: Option<&Watch
 /// `Binance · Spot`.
 fn venue_text(result: &SearchResult) -> String {
     let kind = match trading_kind(result) {
-        "" => market_kind(result.source),
+        "" => super::search::hit_kind(result),
         kind => kind,
     };
     tr!(
@@ -548,7 +576,7 @@ fn change_color(change: f64) -> Color32 {
 
 /// Whether a price is quoted to the cent: a share, or anything from a thousand up.
 fn in_cents(source: DataSource, price: f64) -> bool {
-    price.abs() >= 1_000.0 || (source == DataSource::Alpaca && price.abs() >= 1.0)
+    price.abs() >= 1_000.0 || (source.is_us_equity_source() && price.abs() >= 1.0)
 }
 
 /// A price as the app writes one, but to the cent for a share (`228.40`, not `228.4000`).

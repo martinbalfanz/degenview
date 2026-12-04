@@ -24,6 +24,7 @@ pub mod timezone;
 pub mod tradingview;
 pub mod watchlist;
 pub mod webhook;
+pub mod yahoo;
 
 #[cfg(test)]
 mod i18n_tests;

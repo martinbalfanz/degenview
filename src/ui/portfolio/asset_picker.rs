@@ -34,7 +34,7 @@ pub const CRYPTO_SOURCES: [DataSource; 9] = [
     DataSource::CoinGecko,
     DataSource::DexScreener,
 ];
-pub const STOCK_SOURCES: [DataSource; 1] = [DataSource::Alpaca];
+pub const STOCK_SOURCES: [DataSource; 2] = [DataSource::Alpaca, DataSource::Yahoo];
 
 /// A provider's ticker search: results, or why there are none.
 pub type SearchFn =
@@ -222,7 +222,7 @@ impl AssetPickerState {
 
     /// Selects a recent market on the section that owns its source, switching to it.
     fn pick_recent(&mut self, result: SearchResult) {
-        self.select_tab(if result.source == DataSource::Alpaca {
+        self.select_tab(if result.source.is_us_equity_source() {
             PickerTab::Stocks
         } else {
             PickerTab::Crypto
@@ -265,7 +265,11 @@ impl AssetPickerState {
             let search = Arc::clone(&self.search);
             let query = query.clone();
             work_queue::start_search(source, Some(ctx.into()), move || {
-                (source, search(source, &query))
+                let answer = search(source, &query).map(|mut hits| {
+                    hits.retain(|hit| !hit.source.yahoo_portfolio_excluded(&hit.full_symbol));
+                    hits
+                });
+                (source, answer)
             })
         });
         self.inbox = Some(PendingAll::new(searches));
@@ -523,13 +527,11 @@ fn idle(ui: &mut Ui, state: &mut AssetPickerState, outcome: &mut Option<AssetPic
                     }
                 }
                 PickerTab::Stocks => {
-                    let items = well_known::STOCKS
-                        .map(|stock| Chip::Logo(stock.ticker, DataSource::Alpaca));
-                    if let Some(index) = suggestions::suggestion_grid(
-                        ui,
-                        tr!("Popular US stocks and ETFs · free IEX feed"),
-                        &items,
-                    ) {
+                    let items =
+                        well_known::STOCKS.map(|stock| Chip::Logo(stock.ticker, DataSource::Yahoo));
+                    if let Some(index) =
+                        suggestions::suggestion_grid(ui, tr!("Popular US stocks and ETFs"), &items)
+                    {
                         search = Some(well_known::STOCKS[index].ticker);
                     }
                 }
@@ -763,13 +765,14 @@ mod tests {
         assert!(state.is_due(Instant::now() + Duration::from_secs(1)));
         state.start(&egui::Context::default());
         wait(&mut state);
-        assert_eq!(
-            *calls.lock().unwrap(),
-            vec![(DataSource::Alpaca, "aapl".to_owned())]
-        );
+        let recorded = calls.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 2);
+        for source in STOCK_SOURCES {
+            assert!(recorded.contains(&(source, "aapl".to_owned())));
+        }
         state.select_tab(PickerTab::Stocks);
         assert!(
-            state.results().len() == 1,
+            state.results().len() == 2,
             "re-selecting the same tab changes nothing"
         );
         assert_eq!(state.sources(), STOCK_SOURCES);

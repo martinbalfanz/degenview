@@ -561,6 +561,33 @@ impl ChartWorkspace {
 
     // MARK: Grid
 
+    /// Also called for inactive tabs before background script/agent consumers
+    /// read their history. A pending Yahoo fetch can complete without opening
+    /// the tab; regular periodic refresh remains owned by the visible chart.
+    pub(crate) fn sync_yahoo_session(&mut self, ctx: &egui::Context) -> bool {
+        let policy = crate::model::yahoo::session::snapshot();
+        let mut changed = false;
+        for chart in &mut self.charts {
+            chart.chart.sync_pine_session(policy);
+            if chart.prepare_yahoo_session(self.timeframe, policy) {
+                chart.fetch_with_session(self.timeframe, ctx, policy);
+                changed = true;
+            } else if chart.is_market()
+                && chart.source.yahoo_stream_symbol(&chart.symbol)
+                && self.timeframe.is_intraday()
+            {
+                chart.receive_fetch(self.timeframe);
+            }
+        }
+        if changed {
+            self.replay.rebase_on_new_bars();
+            self.drop_rulers();
+            self.link_state.series_changed();
+            self.forget_views(None);
+        }
+        changed
+    }
+
     /// Draws the workspace. The paper host is passed as its shared handle and locked only around
     /// the parts that edit it: the order sheet and the venue pill read it through the trading hub,
     /// which locks the same mutex, so a guard held across the whole frame would deadlock them.
@@ -572,6 +599,7 @@ impl ChartWorkspace {
         let ctx = ui.ctx().clone();
         // Everything below the tab strip: the favorites bar may be moved over all of it.
         let window = ui.max_rect();
+        self.sync_yahoo_session(&ctx);
         self.update_market_data(&ctx);
         {
             let mut host = lock(paper);
@@ -724,6 +752,8 @@ impl ChartWorkspace {
 impl Drop for ChartWorkspace {
     fn drop(&mut self) {
         self.quote_coordinator.release(self.id);
+        self.quote_coordinator
+            .release(chart::live::yahoo_chart_quote_owner(self.id));
         self.quote_coordinator.release(editor::quote_owner(self.id));
         self.quote_coordinator
             .release(crate::ui::chart::symbol_picker::quote_owner(self.id));

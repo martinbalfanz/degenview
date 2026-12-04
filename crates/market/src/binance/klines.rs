@@ -39,6 +39,7 @@ impl CandleSource for Binance {
             symbol,
             timeframe,
             span,
+            ..
         } = *request;
         let target = Target::of(symbol);
         let plan = plan(target.listing, timeframe)?;

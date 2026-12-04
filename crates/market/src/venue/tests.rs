@@ -12,7 +12,7 @@ use crate::ports::http::Pace;
 use crate::venues::Venues;
 use DataSource::{
     Alpaca, Binance, Bybit, CoinGecko, CoinMarketCap, Coinbase, DexScreener, Gate, Kalshi, Kraken,
-    Mexc, Oanda, Okx, Polymarket,
+    Mexc, Oanda, Okx, Polymarket, Yahoo,
 };
 use degenview_market_core::exchange::{Exchange, Market};
 use degenview_market_core::{DataSource, Listing, Timeframe};
@@ -41,7 +41,7 @@ fn every_source_has_the_venue_that_names_it() {
 }
 
 #[test]
-fn a_time_range_of_candles_is_asked_of_ten_venues() {
+fn a_time_range_of_candles_is_asked_of_eleven_venues() {
     assert_eq!(
         having(|venue| venue.candles().serves_ranges()),
         [
@@ -54,6 +54,7 @@ fn a_time_range_of_candles_is_asked_of_ten_venues() {
             Mexc,
             DexScreener,
             Alpaca,
+            Yahoo,
             Oanda
         ]
     );
@@ -105,10 +106,10 @@ fn a_chart_takes_its_forming_candle_from_a_socket_on_six_venues_and_seven_listin
 }
 
 #[test]
-fn watchlist_prices_come_from_a_ticker_socket_on_five_venues() {
+fn watchlist_prices_come_from_a_ticker_socket_on_six_venues() {
     assert_eq!(
         having(|venue| venue.quote_stream().is_some()),
-        [Coinbase, Okx, Kraken, Bybit, Gate]
+        [Coinbase, Okx, Kraken, Bybit, Gate, Yahoo]
     );
 }
 
@@ -137,6 +138,7 @@ fn each_venue_carries_as_many_markets_a_request_as_its_api_takes() {
         (CoinGecko, Some(250)),
         (DexScreener, Some(30)),
         (Alpaca, Some(200)),
+        (Yahoo, Some(20)),
         (Oanda, Some(100)),
         (Polymarket, Some(100)),
         (Kalshi, Some(100)),

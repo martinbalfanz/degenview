@@ -953,10 +953,6 @@ msgstr "Добавить вершину здесь"
 msgid "Add your Alpaca API key in Settings to see stock quotes"
 msgstr "Укажите ваш API-ключ Alpaca в Настройках, чтобы видеть котировки акций"
 
-#: src/pine_studio/preview/market_picker.rs
-msgid "Add your Alpaca API keys in Settings."
-msgstr "Укажите ваши API-ключи Alpaca в Настройках."
-
 #: src/service/snapshot/providers/imgbb.rs
 msgid "Add your ImgBB API key in Settings ▸ Snapshots to share."
 msgstr "Укажите ваш API-ключ ImgBB в Настройки ▸ Снимки, чтобы делиться ими."
@@ -11840,10 +11836,6 @@ msgstr "Ломаная линия"
 msgid "Popular"
 msgstr "Популярные"
 
-#: src/ui/portfolio/asset_picker.rs
-msgid "Popular US stocks and ETFs · free IEX feed"
-msgstr "Популярные акции США и ETF · бесплатный фид IEX"
-
 #: src/ui/chart/symbol_picker/mod.rs src/ui/portfolio/asset_picker.rs
 msgid "Popular topics"
 msgstr "Популярные темы"
@@ -15132,10 +15124,6 @@ msgstr "Акции и форекс"
 #: src/ui/chart/symbol_picker/mod.rs
 msgid "Stocks could not be searched"
 msgstr "Не удалось выполнить поиск акций"
-
-#: src/pine_studio/preview/market_picker.rs
-msgid "Stocks need Alpaca market data"
-msgstr "Для акций требуются рыночные данные Alpaca"
 
 #: src/ui/chart/symbol_picker/mod.rs
 msgid "Stocks need an Alpaca key"
@@ -22825,3 +22813,72 @@ msgstr "(UTC+9) Токио"
 
 msgid "(UTC+10) Sydney"
 msgstr "(UTC+10) Сидней"
+
+msgid "A day is the core session on {exchange}."
+msgstr "День соответствует основной сессии на бирже {exchange}."
+
+msgid "An evening session belongs to the following trading date."
+msgstr "Вечерняя сессия относится к следующему торговому дню."
+
+msgid "CME Globex trading day"
+msgstr "Торговый день CME Globex"
+
+msgid "Chart stocks, ETFs, indexes, currencies and futures without an API key. Prices may be delayed."
+msgstr "Стройте графики акций, ETF, индексов, валют и фьючерсов без ключа API. Цены могут поступать с задержкой."
+
+msgid "Current session: regular and extended hours"
+msgstr "Текущая сессия: основные и дополнительные часы"
+
+msgid "Current session: regular hours"
+msgstr "Текущая сессия: основные часы"
+
+msgid "Data availability"
+msgstr "Доступность данных"
+
+msgid "Extended hours"
+msgstr "Дополнительные часы торговли"
+
+msgid "Futures"
+msgstr "Фьючерсы"
+
+msgid "Include US stock and ETF premarket and after-hours data on intraday charts. Changes apply without restarting."
+msgstr "Включать данные премаркета и постмаркета по акциям и ETF США на внутридневных графиках. Изменения применяются без перезапуска."
+
+msgid "May be delayed"
+msgstr "Возможна задержка"
+
+msgid "New York FX trading day"
+msgstr "Валютный торговый день по Нью-Йорку"
+
+msgid "No API key required. Yahoo data is indicative and may be delayed. Daily and longer candles remain regular-session bars."
+msgstr "Ключ API не нужен. Данные Yahoo носят справочный характер и могут поступать с задержкой. Дневные и более длинные свечи по-прежнему отражают основную сессию."
+
+msgid "Popular US stocks and ETFs"
+msgstr "Популярные акции и ETF США"
+
+msgid "Prices may be delayed"
+msgstr "Цены могут поступать с задержкой"
+
+msgid "The startup environment variable overrides the saved session preference."
+msgstr "Переменная окружения при запуске имеет приоритет над сохранённой настройкой сессии."
+
+msgid "Trading session changed. Start debugging again to use the new data."
+msgstr "Торговая сессия изменилась. Запустите отладку заново, чтобы использовать новые данные."
+
+msgid "Trading sessions"
+msgstr "Торговые сессии"
+
+msgid "Traditional markets"
+msgstr "Традиционные рынки"
+
+msgid "Yahoo preference saved."
+msgstr "Настройка Yahoo сохранена."
+
+msgid "Yahoo prices may be delayed; paper trading is unavailable."
+msgstr "Цены Yahoo могут поступать с задержкой. Учебная торговля недоступна."
+
+msgid "Premarket"
+msgstr "Премаркет"
+
+msgid "After hours"
+msgstr "Постмаркет"

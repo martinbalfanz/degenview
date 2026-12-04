@@ -27,6 +27,41 @@ use degenview_market_core::market::bucket::Grid;
 /// How many `request.*` expressions may contain one another.
 const SECURITY_NESTING_LIMIT: usize = 3;
 
+/// Native Yahoo hourly candles are the sole exception to the UTC intraday
+/// security grid. Source-qualified identity matters: an Alpaca chart of the
+/// same symbol still uses the existing grid.
+fn native_hourly_ticker(ticker: &str, seconds: f64) -> bool {
+    seconds == 3_600.0
+        && ticker.split_once(':').is_some_and(|(prefix, symbol)| {
+            degenview_market_core::market::venue::source_for_prefix(prefix).is_some_and(|source| {
+                degenview_market_core::market::yahoo_session::native_hourly(
+                    source,
+                    symbol,
+                    degenview_market_core::Timeframe::HOUR_1,
+                )
+            })
+        })
+}
+
+/// A native session-anchored hour and UTC intraday buckets cannot be folded
+/// into one another. Request the target series through the same provider as
+/// an independently opened chart instead of allocating whole candles across
+/// incompatible boundaries.
+fn needs_provider_grid(ticker: &str, chart_seconds: f64, target: f64) -> bool {
+    target > chart_seconds
+        && (native_hourly_ticker(ticker, target)
+            || (target < 86_400.0 && native_hourly_ticker(ticker, chart_seconds)))
+}
+
+/// Yahoo hourly rows carry the actual end of short or session-anchored buckets.
+fn series_end(grid: Grid, candle: &Kline, seconds: f64, native: bool) -> i64 {
+    if native && candle.close_time >= candle.open_time {
+        candle.close_time.saturating_add(1)
+    } else {
+        time::bucket::end(grid, candle.open_time, seconds)
+    }
+}
+
 /// A chart bar (or a candle of the enclosing request) a call site takes in. `skipped_after` is set
 /// for a bar the site was not called on, replayed later: how many logged bars came after it.
 #[derive(Clone, Copy)]
@@ -65,6 +100,7 @@ struct ChartBar {
     /// Where the market of the series being read cuts its buckets: the chart's own, or another
     /// symbol's.
     series_grid: Grid,
+    native_hourly: bool,
     /// The candles of the series, when the provider holds them (a finer or a foreign request): its
     /// last candle, and the last that closed by the history's end, are not where the chart's own
     /// buckets would put them (a stock has no candle between the close and the next open).
@@ -90,6 +126,7 @@ impl ChartBar {
         realtime: false,
         new: true,
         series_grid: Grid::Utc,
+        native_hourly: false,
         candles: None,
     };
 
@@ -103,8 +140,9 @@ impl ChartBar {
         flags: &BarFlags,
         history_end: Option<i64>,
         last_bar_time: Option<i64>,
+        native_hourly: bool,
     ) -> Self {
-        let end = Self::end_of(grid, bar, seconds);
+        let end = Self::end_of(grid, bar, seconds, native_hourly);
         let last_end = flags
             .is_last
             .then_some(end)
@@ -119,17 +157,24 @@ impl ChartBar {
             realtime: flags.is_realtime,
             new: flags.is_new,
             series_grid: grid,
+            native_hourly,
             candles: None,
         }
     }
 
     /// This chart bar reading the series `candles` of `interval` seconds, cut on `series_grid`.
-    fn reading(self, candles: &[Kline], interval: f64, series_grid: Grid) -> Self {
+    fn reading(
+        self,
+        candles: &[Kline],
+        interval: f64,
+        series_grid: Grid,
+        native_hourly: bool,
+    ) -> Self {
         let edges = candles.last().map(|last| SeriesEdges {
             last: last.open_time,
             last_confirmed: self.history_end.and_then(|end| {
                 let closed = candles.partition_point(|candle| {
-                    time::bucket::end(series_grid, candle.open_time, interval) <= end
+                    series_end(series_grid, candle, interval, native_hourly) <= end
                 });
                 closed.checked_sub(1).map(|index| candles[index].open_time)
             }),
@@ -137,6 +182,7 @@ impl ChartBar {
         Self {
             candles: edges,
             series_grid,
+            native_hourly,
             ..self
         }
     }
@@ -146,26 +192,37 @@ impl ChartBar {
     /// chart bar is not, so it is read as a tick and is not confirmed.
     fn has_closed(&self, candle: &Kline, interval: f64) -> bool {
         self.loaded_end.is_none_or(|end| {
-            time::bucket::end(self.series_grid, candle.open_time, interval) <= end
+            series_end(self.series_grid, candle, interval, self.native_hourly) <= end
         })
     }
 
     /// A confirmed chart bar before the one now running, replayed for a site the call skipped.
-    fn replayed(grid: Grid, bar: &Kline, seconds: f64, history_end: Option<i64>) -> Self {
+    fn replayed(
+        grid: Grid,
+        bar: &Kline,
+        seconds: f64,
+        history_end: Option<i64>,
+        native_hourly: bool,
+    ) -> Self {
         Self {
             start: bar.open_time,
-            end: Self::end_of(grid, bar, seconds),
+            end: Self::end_of(grid, bar, seconds, native_hourly),
             history_end,
             loaded_end: history_end,
             series_grid: grid,
+            native_hourly,
             ..Self::BEFORE_CHART
         }
     }
 
     /// Where the bar closes: the end of its bucket, which is not `open_time + seconds` for a length
     /// that does not divide the day (a 5h bar opened at 20:00 closes at midnight) or a calendar month.
-    fn end_of(grid: Grid, bar: &Kline, seconds: f64) -> i64 {
-        time::bucket::bar_end(grid, bar.open_time, seconds)
+    fn end_of(grid: Grid, bar: &Kline, seconds: f64, native_hourly: bool) -> i64 {
+        if native_hourly {
+            series_end(grid, bar, seconds, true)
+        } else {
+            time::bucket::bar_end(grid, bar.open_time, seconds)
+        }
     }
 
     /// The bar states of `candle`, a candle of `interval` seconds, evaluated for this chart bar.
@@ -190,7 +247,7 @@ impl ChartBar {
     /// (TradingView-measured: a completed month reads 1 from every chart bar inside it, the final
     /// incomplete month 0, probes A and B; a developing day on a 4h history reads 1, probe R1).
     fn flags_of(&self, candle: &Kline, interval: f64, commit: bool, is_first: bool) -> BarFlags {
-        let candle_end = time::bucket::end(self.series_grid, candle.open_time, interval);
+        let candle_end = series_end(self.series_grid, candle, interval, self.native_hourly);
         let (is_last, is_last_confirmed_history) = match self.candles {
             Some(edges) => (
                 candle.open_time == edges.last,
@@ -252,6 +309,7 @@ struct SecurityRequest {
     foreign: Option<Arc<Vec<Kline>>>,
     /// Where the series' market cuts its buckets (the chart's for its own symbol).
     grid: Grid,
+    native_hourly: bool,
 }
 
 // MARK: Entry points
@@ -335,8 +393,10 @@ impl Session {
     ) -> Result<RuntimeValue, Diagnostic> {
         let intrabars = self.serve_intrabars(
             candles,
+            &request.symbol,
             request.interval,
             request.grid,
+            request.native_hourly,
             &request.expression,
             site,
             context,
@@ -458,7 +518,23 @@ impl Session {
                 Some(RuntimeValue::String(text)) => self.series_grid(text),
                 _ => self.symbol.grid,
             };
-            return self.serve_intrabars(&candles, seconds, grid, &expression, site, context);
+            let ticker = values
+                .get("symbol")
+                .and_then(RuntimeValue::text_value)
+                .filter(|ticker| !ticker.is_empty())
+                .unwrap_or(&self.symbol.ticker_id)
+                .to_owned();
+            let native = native_hourly_ticker(&ticker, seconds);
+            return self.serve_intrabars(
+                &candles,
+                &ticker,
+                seconds,
+                grid,
+                native,
+                &expression,
+                site,
+                context,
+            );
         }
         // The chart's own timeframe: each chart bar is its own single intrabar.
         let mut intrabars: Option<RuntimeValue> = None;
@@ -474,6 +550,7 @@ impl Session {
                     gaps_on: false,
                     foreign: None,
                     grid: self.symbol.grid,
+                    native_hourly: native_hourly_ticker(&self.symbol.ticker_id, self.bar_seconds),
                 },
                 site,
                 context,
@@ -516,6 +593,7 @@ impl Session {
             flags,
             self.history_end,
             last_bar_time,
+            native_hourly_ticker(&self.symbol.ticker_id, self.bar_seconds),
         )
     }
 
@@ -595,25 +673,27 @@ impl Session {
                 return Err(error);
             }
         };
-        let foreign = if !is_chart_symbol {
-            let key = SecurityKey {
-                symbol: symbol_name.clone(),
-                interval,
-                recent_bars: 0,
-            };
-            match self.series(key, context.flags.is_realtime) {
-                Some(candles) => Some(candles),
-                None => {
-                    if ignore_symbol {
-                        return Ok(None);
+        let foreign =
+            if !is_chart_symbol || needs_provider_grid(&symbol_name, self.bar_seconds, interval) {
+                let key = SecurityKey {
+                    symbol: symbol_name.clone(),
+                    interval,
+                    recent_bars: 0,
+                };
+                match self.series(key, context.flags.is_realtime) {
+                    Some(candles) => Some(candles),
+                    None => {
+                        if ignore_symbol {
+                            return Ok(None);
+                        }
+                        return Err(self.unserved_symbol(&symbol_name, range));
                     }
-                    return Err(self.unserved_symbol(&symbol_name, range));
                 }
-            }
-        } else {
-            None
-        };
+            } else {
+                None
+            };
         let grid = self.series_grid(&symbol_name);
+        let native_hourly = native_hourly_ticker(&symbol_name, interval);
         Ok(Some(SecurityRequest {
             symbol: if is_chart_symbol {
                 String::new()
@@ -628,6 +708,7 @@ impl Session {
                 == Some("barmerge.gaps_on"),
             foreign,
             grid,
+            native_hourly,
         }))
     }
 
@@ -784,7 +865,13 @@ impl Session {
             return Ok(());
         };
         for candle in candles.iter() {
-            if time::bucket::end(request.grid, candle.open_time, request.interval) > before {
+            if series_end(
+                request.grid,
+                candle,
+                request.interval,
+                request.native_hourly,
+            ) > before
+            {
                 break;
             }
             site.last_result = self.evaluate_higher_timeframe(
@@ -872,7 +959,13 @@ impl Session {
                 &Step {
                     bar: &bar,
                     confirmed: true,
-                    chart: ChartBar::replayed(self.symbol.grid, &bar, seconds, self.history_end),
+                    chart: ChartBar::replayed(
+                        self.symbol.grid,
+                        &bar,
+                        seconds,
+                        self.history_end,
+                        native_hourly_ticker(&self.symbol.ticker_id, seconds),
+                    ),
                     skipped_after: Some(skipped_after),
                 },
             )?;
@@ -924,7 +1017,12 @@ impl Session {
             skipped_after,
         } = *step;
         let replay = skipped_after.is_some();
-        let start = time::bucket::start(request.grid, bar.open_time, request.interval);
+        let native = request.native_hourly && request.interval == self.bar_seconds;
+        let start = if native {
+            bar.open_time
+        } else {
+            time::bucket::start(request.grid, bar.open_time, request.interval)
+        };
         // This chart bar is the first of its bucket (the chart's first bar counts when it opens one).
         let opens = match state.bucket {
             Some(previous) => previous != start,
@@ -950,8 +1048,12 @@ impl Session {
             developing.push(accumulated.clone());
         }
         developing.push(bar.clone());
-        let developing = fold_one(request.grid, &developing, request.interval);
-        let end = time::bucket::end(request.grid, start, request.interval);
+        let developing = if native {
+            bar.clone()
+        } else {
+            fold_one(request.grid, &developing, request.interval)
+        };
+        let end = series_end(request.grid, &developing, request.interval, native);
         // The chart bar closes the bucket when its own end reaches the bucket's: a monthly bar is
         // not `open_time + 30 days` (a 31-day month would never close its quarter or year).
         let closes_bucket = chart.end >= end;
@@ -1017,15 +1119,23 @@ impl Session {
             self.working.securities.insert(key, state);
             return Ok(result);
         }
-        let chart =
-            self.chart_bar(&bar, &context.flags)
-                .reading(candles, request.interval, request.grid);
+        let chart = self.chart_bar(&bar, &context.flags).reading(
+            candles,
+            request.interval,
+            request.grid,
+            request.native_hourly,
+        );
         let mut fresh = false;
         if context.flags.is_confirmed {
             let chart_close = self.bar_end(&bar);
             while state.completed_candles < candles.len() {
                 let candle = &candles[state.completed_candles];
-                if time::bucket::end(request.grid, candle.open_time, request.interval) > chart_close
+                if series_end(
+                    request.grid,
+                    candle,
+                    request.interval,
+                    request.native_hourly,
+                ) > chart_close
                 {
                     break;
                 }
@@ -1047,8 +1157,12 @@ impl Session {
         let opens = held.is_some_and(|index| state.bucket != Some(candles[index].open_time));
         let closes = held.is_some_and(|index| {
             index >= state.completed_candles
-                && time::bucket::end(request.grid, candles[index].open_time, request.interval)
-                    <= self.bar_end(&bar)
+                && series_end(
+                    request.grid,
+                    &candles[index],
+                    request.interval,
+                    request.native_hourly,
+                ) <= self.bar_end(&bar)
         });
         if request.gaps_on && !self.owns_value(request, fresh, opens, closes) {
             result = RuntimeValue::Na;
@@ -1086,11 +1200,16 @@ impl Session {
     }
 
     /// The expression on every intrabar that opens inside the chart bar.
+    /// Incompatible native-hour/UTC grids require full containment: an
+    /// hourly candle crossing a chart boundary cannot be split into trades.
+    #[allow(clippy::too_many_arguments)]
     fn serve_intrabars(
         &mut self,
         candles: &[Kline],
+        symbol: &str,
         interval: f64,
         grid: Grid,
+        native_hourly: bool,
         expression: &Expression,
         site: usize,
         context: &mut RuntimeContext,
@@ -1109,21 +1228,28 @@ impl Session {
         // all its own (TradingView probes R2 and R5).
         let chart = self.chart_bar(&bar, &context.flags);
         let window_end = self.bar_end(&bar);
-        let ends = |candle: &Kline| time::bucket::end(grid, candle.open_time, interval);
+        let ends = |candle: &Kline| series_end(grid, candle, interval, native_hourly);
         let low = candles.partition_point(|candle| ends(candle) <= bar.open_time);
         let request = SecurityRequest {
-            symbol: String::new(),
+            symbol: symbol.to_owned(),
             interval,
             expression: expression.clone(),
             lookahead_on: false,
             gaps_on: false,
             foreign: None,
             grid,
+            native_hourly,
         };
-        let chart = chart.reading(candles, interval, grid);
+        let chart = chart.reading(candles, interval, grid, native_hourly);
         let mut results = Vec::new();
         let mut index = low;
         while index < candles.len() && ends(&candles[index]) <= window_end {
+            if (native_hourly || native_hourly_ticker(&self.symbol.ticker_id, self.bar_seconds))
+                && candles[index].open_time < bar.open_time
+            {
+                index += 1;
+                continue;
+            }
             // A candle still forming (the live chart bar's newest intrabar) is a tick: it does not
             // move the site's state on and it is not confirmed (TradingView probe S4: `9`, not `43`).
             let closed = chart.has_closed(&candles[index], interval);
@@ -1496,6 +1622,32 @@ mod tests {
     }
 
     #[test]
+    fn yahoo_native_hourly_security_preserves_actual_ends_and_uses_provider_for_incompatible_grids()
+    {
+        let mut native = bar(1_800_000, 10.0);
+        native.close_time = 5_399_999;
+        assert_eq!(
+            ChartBar::end_of(Grid::Utc, &native, 3600.0, true),
+            5_400_000
+        );
+        assert_eq!(
+            ChartBar::end_of(Grid::Utc, &native, 3600.0, false),
+            3_600_000
+        );
+        native.close_time = 3_599_999;
+        assert_eq!(
+            ChartBar::end_of(Grid::Utc, &native, 3600.0, true),
+            3_600_000
+        );
+        assert!(needs_provider_grid("YAHOO:NVDA", 300.0, 3600.0));
+        assert!(needs_provider_grid("YAHOO:NVDA", 3600.0, 7200.0));
+        assert!(!needs_provider_grid("YAHOO:NVDA", 3600.0, 3600.0));
+        assert!(!needs_provider_grid("YAHOO:NVDA", 3600.0, 86_400.0));
+        assert!(!needs_provider_grid("YAHOO:SAP.DE", 300.0, 3600.0));
+        assert!(!needs_provider_grid("ALPACA:NVDA", 300.0, 3600.0));
+    }
+
+    #[test]
     fn fold_one_takes_open_high_low_close_and_sums_volume() {
         let folded = fold_one(
             Grid::Utc,
@@ -1713,6 +1865,61 @@ mod tests {
             );
         }
         session.output()
+    }
+
+    #[test]
+    fn yahoo_native_hourly_lower_tf_never_exposes_cross_boundary_candle() {
+        let mut provider = TestProvider::default();
+        let hour = |start, price| Kline {
+            close_time: start + 3_600_000 - 1,
+            ..bar(start, price)
+        };
+        provider.candles.insert(
+            SecurityKey {
+                symbol: "YAHOO:NVDA".to_owned(),
+                interval: 3600.0,
+                recent_bars: 0,
+            },
+            vec![
+                hour(1_800_000, 10.0),
+                hour(5_400_000, 99.0), // Ends after first 2h chart bar.
+                hour(9_000_000, 20.0),
+                Kline {
+                    close_time: 14_399_999,
+                    ..hour(12_600_000, 30.0)
+                },
+            ],
+        );
+        let chart = [
+            Kline {
+                close_time: 7_199_999,
+                ..bar(0, 1.0)
+            },
+            Kline {
+                close_time: 14_399_999,
+                ..bar(7_200_000, 2.0)
+            },
+        ];
+        let program = compiler::compile(
+            "//@version=6\nindicator(\"T\")\nplot(array.sum(request.security_lower_tf(\"YAHOO:NVDA\", \"60\", close)))",
+            Limits::default(),
+            &NoLibraries,
+        );
+        let mut session = Session::new(
+            program,
+            HashMap::new(),
+            Limits::default(),
+            None,
+            SymbolInfo {
+                ticker_id: "YAHOO:NVDA".into(),
+                ..SymbolInfo::default()
+            },
+            Some(Box::new(provider)),
+            None,
+        );
+        session.configured_bar_seconds = Some(7200.0);
+        assert!(session.load_history(&chart, None, None).is_ok());
+        assert_eq!(session.output().plots[0].values, [Some(10.0), Some(50.0)]);
     }
 
     #[test]

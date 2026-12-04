@@ -66,7 +66,7 @@ pub fn is_open(t_ms: i64) -> bool {
 
 /// UTC milliseconds of the New York wall-clock time `ms_of_day` on `day`. The offset is the one in
 /// force at noon that day: a clock change happens at 02:00, never during the session.
-fn local_instant(day: i64, ms_of_day: i64) -> i64 {
+pub(super) fn local_instant(day: i64, ms_of_day: i64) -> i64 {
     let noon_utc = day * DAY_MS + 17 * HOUR_MS;
     day * DAY_MS + ms_of_day - eastern_offset_ms(noon_utc)
 }

@@ -8,12 +8,13 @@
 //! subscription, so it is kept here with the run and never stored: an update that accepts the
 //! script again, or a replay that gets through, brings the alert back by itself.
 
-use crate::host::pine::KlineSecurityDataProvider;
+use crate::host::pine::SessionSecurityDataProvider;
 use crate::model::alert::pine::{
     ChartKey, PineAlertState, PineAlertSubscription, RearmBlock, ScriptFailure,
 };
 use crate::model::chart::synthetic::Construction;
 use crate::model::pine::instance::PineInstance;
+use crate::model::yahoo::session::{self as yahoo_session, PolicySnapshot};
 use crate::pine::Diagnostic;
 use crate::pine::compiler::program::SymbolInfo;
 use crate::pine::runtime::execution::ExecutionController;
@@ -41,6 +42,7 @@ struct RunKey {
     /// chart type or of its construction starts the script over (silently), like any other change
     /// of what it runs on.
     chart: ChartRun,
+    session_policy: PolicySnapshot,
 }
 
 /// What the alert runtime needs from one open chart: its market, the bars its scripts run over
@@ -442,6 +444,21 @@ impl PineSubscriptionHost {
         feed: &ChartFeed,
         now_ms: i64,
     ) -> Vec<(PineAlertSubscription, AlertEvent)> {
+        let policy = yahoo_session::snapshot();
+        let fired = self.run_active_with_policy(feed, now_ms, policy);
+        if yahoo_session::snapshot() == policy {
+            fired
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn run_active_with_policy(
+        &mut self,
+        feed: &ChartFeed,
+        now_ms: i64,
+        policy: PolicySnapshot,
+    ) -> Vec<(PineAlertSubscription, AlertEvent)> {
         let ChartFeed {
             on,
             symbol_key,
@@ -450,6 +467,9 @@ impl PineSubscriptionHost {
             run: chart,
             instances,
         } = feed;
+        if bars.is_empty() {
+            return Vec::new();
+        }
         let symbol = chart.symbol(symbol_key);
         let mut fired = Vec::new();
         self.drop_stopped_runs();
@@ -476,6 +496,7 @@ impl PineSubscriptionHost {
                 source_hash: subscription.source_hash.clone(),
                 inputs: subscription.inputs.clone(),
                 chart: chart.clone(),
+                session_policy: policy,
             };
             if self
                 .running
@@ -489,7 +510,7 @@ impl PineSubscriptionHost {
                     None,
                     Limits::default(),
                     &LibraryRegistry,
-                    Some(Box::new(KlineSecurityDataProvider)),
+                    Some(Box::new(SessionSecurityDataProvider::new(policy))),
                     None,
                 )
                 .map(ExecutionController::with_alert_mode)
@@ -549,12 +570,27 @@ pub fn symbol_info(symbol_key: &str) -> SymbolInfo {
         .map(|(_, symbol)| symbol)
         .unwrap_or(symbol_key);
     let source = source_of(symbol_key);
+    let derivative = source.and_then(|source| source.yahoo_derivative(ticker));
+    let kind = if let Some(market) = derivative {
+        market.kind()
+    } else if source.is_some_and(|source| source.is_yahoo_index(ticker)) {
+        "index"
+    } else if source == Some(DataSource::Yahoo) {
+        "stock"
+    } else {
+        "crypto"
+    };
     SymbolInfo {
         ticker: ticker.to_owned(),
         ticker_id: symbol_key.to_owned(),
-        currency: "USD".to_owned(),
-        kind: "crypto".to_owned(),
-        base_currency: None,
+        currency: source
+            .and_then(|source| source.equity_currency(ticker))
+            .unwrap_or("USD")
+            .to_owned(),
+        kind: kind.to_owned(),
+        base_currency: derivative
+            .and_then(|market| market.base_currency())
+            .map(str::to_owned),
         grid: source.map_or(Grid::Utc, |source| source.grid()),
         ..SymbolInfo::default()
     }
@@ -658,6 +694,40 @@ mod tests {
         assert!(
             host.run_active(1, "binance:BTCUSDT", "1d", &data, &applied, LIVE_NOW)
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn yahoo_session_revision_rebuilds_alerts_without_firing_history() {
+        let source = "//@version=6\nindicator(\"S\")\nalert(\"hi\", alert.freq_all)";
+        let store = Store::open_in_memory().expect("open");
+        store
+            .replace_pine_subscriptions(&[subscription(1, source)])
+            .unwrap();
+        let mut host = PineSubscriptionHost::load(&store);
+        let applied = [instance(source)];
+        let mut data = bars();
+        let chart = ChartRun::default();
+        let make_feed = |bars: &[Kline]| feed(bars, &chart, &applied);
+        let original = PolicySnapshot::default();
+        let changed = PolicySnapshot {
+            extended: false,
+            revision: 2,
+        };
+        assert!(
+            host.run_active_with_policy(&make_feed(&data), LIVE_NOW, original)
+                .is_empty()
+        );
+        data[4].close += 1.0;
+        assert!(
+            host.run_active_with_policy(&make_feed(&data), LIVE_NOW + 1, changed)
+                .is_empty()
+        );
+        data[4].close += 1.0;
+        assert_eq!(
+            host.run_active_with_policy(&make_feed(&data), LIVE_NOW + 2, changed)
+                .len(),
+            1
         );
     }
 

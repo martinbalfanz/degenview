@@ -33,7 +33,7 @@ const RELATED_LIMIT: usize = 6;
 
 /// The markets the picker lists, in the order the providers are asked (and so the order exchanges
 /// that list the same market appear in).
-pub const PROVIDERS: [DataSource; 11] = [
+pub const PROVIDERS: [DataSource; 12] = [
     DataSource::Binance,
     DataSource::Coinbase,
     DataSource::Okx,
@@ -45,6 +45,7 @@ pub const PROVIDERS: [DataSource; 11] = [
     DataSource::CoinGecko,
     DataSource::Alpaca,
     DataSource::Oanda,
+    DataSource::Yahoo,
 ];
 
 /// The prediction markets the Predictions tab asks, in the order their answers are listed.
@@ -81,7 +82,7 @@ impl Scope {
     pub fn title(self) -> &'static str {
         match self {
             Self::All => tr!("All"),
-            Self::Stocks => tr!("Stocks"),
+            Self::Stocks => tr!("Traditional markets"),
             Self::Crypto => tr!("Crypto"),
             Self::Forex => tr!("Forex"),
             Self::Predictions => tr!("Predictions"),
@@ -93,11 +94,11 @@ impl Scope {
     pub fn includes(self, source: DataSource) -> bool {
         match self {
             Self::All | Self::Watchlists => PROVIDERS.contains(&source),
-            Self::Stocks => source == DataSource::Alpaca,
+            Self::Stocks => source.is_us_equity_source(),
             Self::Forex => source == DataSource::Oanda,
             Self::Crypto => {
                 PROVIDERS.contains(&source)
-                    && source != DataSource::Alpaca
+                    && !source.is_us_equity_source()
                     && source != DataSource::Oanda
             }
             Self::Predictions => PREDICTION_PROVIDERS.contains(&source),
@@ -160,14 +161,14 @@ pub fn popular() -> Vec<SearchResult> {
     });
     let stocks = well_known::STOCKS
         .iter()
-        .map(|stock| SearchResult::new(DataSource::Alpaca, stock.ticker, stock.ticker));
+        .map(|stock| SearchResult::new(DataSource::Yahoo, stock.ticker, stock.ticker));
     crypto.chain(stocks).collect()
 }
 
 /// What kind of market a provider lists, as the list's right-hand column says it.
 pub fn market_kind(source: DataSource) -> &'static str {
     match source {
-        DataSource::Alpaca => tr!("Stock"),
+        DataSource::Alpaca | DataSource::Yahoo => tr!("Stock"),
         DataSource::Oanda => tr!("Forex"),
         DataSource::Polymarket | DataSource::Kalshi => tr!("Prediction"),
         DataSource::CoinMarketCap => tr!("Index"),
@@ -175,11 +176,20 @@ pub fn market_kind(source: DataSource) -> &'static str {
     }
 }
 
-/// [`market_kind`] of one hit: a perpetual says that it is one.
+/// Instrument-specific kind for search hits (Yahoo serves stocks and index levels).
 pub fn hit_kind(result: &SearchResult) -> &'static str {
-    match result.market() {
-        Market::Perpetual => tr!("Perpetual"),
-        Market::Spot => market_kind(result.source),
+    if let Some(market) = result.source.yahoo_derivative(&result.full_symbol) {
+        match market {
+            degenview_market_core::market::yahoo::YahooDerivative::Forex { .. } => tr!("Forex"),
+            degenview_market_core::market::yahoo::YahooDerivative::Future { .. } => tr!("Futures"),
+        }
+    } else if result.source.is_yahoo_index(&result.full_symbol) {
+        tr!("Index")
+    } else {
+        match result.market() {
+            Market::Perpetual => tr!("Perpetual"),
+            Market::Spot => market_kind(result.source),
+        }
     }
 }
 
@@ -194,7 +204,7 @@ pub fn venue_group(source: DataSource) -> &'static str {
         | DataSource::Gate
         | DataSource::Mexc => tr!("Crypto exchanges"),
         DataSource::DexScreener | DataSource::CoinGecko => tr!("DEX & aggregators"),
-        DataSource::Alpaca | DataSource::Oanda => tr!("Stocks & forex"),
+        DataSource::Alpaca | DataSource::Yahoo | DataSource::Oanda => tr!("Stocks & forex"),
         DataSource::Polymarket | DataSource::Kalshi => tr!("Predictions"),
         DataSource::CoinMarketCap => tr!("Index"),
     }
@@ -215,7 +225,7 @@ pub fn trading_kind(result: &SearchResult) -> &'static str {
         | DataSource::Mexc => tr!("Spot"),
         DataSource::DexScreener => tr!("DEX"),
         DataSource::CoinGecko => tr!("Aggregate"),
-        DataSource::Alpaca => tr!("Stock"),
+        DataSource::Alpaca | DataSource::Yahoo => tr!("Stock"),
         _ => "",
     }
 }
@@ -411,7 +421,7 @@ impl Related {
             found.insert(asset.clone(), answer);
             false
         });
-        if !PROVIDERS.contains(&of.source) || of.source == DataSource::Alpaca {
+        if !PROVIDERS.contains(&of.source) || of.source.is_us_equity_source() {
             return Some(Vec::new());
         }
         let asset = of.base_asset();
@@ -535,7 +545,10 @@ mod tests {
 
     #[test]
     fn a_scope_offers_only_its_own_venues() {
-        assert_eq!(Scope::Stocks.venues(), [DataSource::Alpaca]);
+        assert_eq!(
+            Scope::Stocks.venues(),
+            [DataSource::Alpaca, DataSource::Yahoo]
+        );
         assert_eq!(Scope::Forex.venues(), [DataSource::Oanda]);
         assert!(!Scope::Crypto.venues().contains(&DataSource::Alpaca));
         assert!(!Scope::Crypto.venues().contains(&DataSource::Oanda));
@@ -570,6 +583,7 @@ mod tests {
             DataSource::DexScreener,
             DataSource::CoinGecko,
             DataSource::Oanda,
+            DataSource::Yahoo,
         ] {
             search
                 .answers

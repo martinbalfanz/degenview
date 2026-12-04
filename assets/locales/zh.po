@@ -845,10 +845,6 @@ msgstr "在此添加顶点"
 msgid "Add your Alpaca API key in Settings to see stock quotes"
 msgstr "在设置中添加 Alpaca API 密钥后即可查看股票报价"
 
-#: src/pine_studio/preview/market_picker.rs
-msgid "Add your Alpaca API keys in Settings."
-msgstr "在设置中添加你的 Alpaca API 密钥。"
-
 #: src/service/snapshot/providers/imgbb.rs
 msgid "Add your ImgBB API key in Settings ▸ Snapshots to share."
 msgstr "在设置 ▸ 快照中添加 ImgBB API 密钥后即可分享。"
@@ -10994,10 +10990,6 @@ msgstr "多段线"
 msgid "Popular"
 msgstr "热门"
 
-#: src/ui/portfolio/asset_picker.rs
-msgid "Popular US stocks and ETFs · free IEX feed"
-msgstr "热门美股和 ETF · 免费 IEX 行情"
-
 #: src/ui/chart/symbol_picker/mod.rs src/ui/portfolio/asset_picker.rs
 msgid "Popular topics"
 msgstr "热门话题"
@@ -14102,10 +14094,6 @@ msgstr "股票与外汇"
 #: src/ui/chart/symbol_picker/mod.rs
 msgid "Stocks could not be searched"
 msgstr "无法搜索股票"
-
-#: src/pine_studio/preview/market_picker.rs
-msgid "Stocks need Alpaca market data"
-msgstr "股票需要 Alpaca 行情数据"
 
 #: src/ui/chart/symbol_picker/mod.rs
 msgid "Stocks need an Alpaca key"
@@ -20877,3 +20865,72 @@ msgstr "(UTC+9) 东京"
 
 msgid "(UTC+10) Sydney"
 msgstr "(UTC+10) 悉尼"
+
+msgid "A day is the core session on {exchange}."
+msgstr "一天对应 {exchange} 的常规交易时段。"
+
+msgid "An evening session belongs to the following trading date."
+msgstr "晚间交易时段归入下一个交易日。"
+
+msgid "CME Globex trading day"
+msgstr "CME Globex 交易日"
+
+msgid "Chart stocks, ETFs, indexes, currencies and futures without an API key. Prices may be delayed."
+msgstr "无需 API 密钥即可查看股票、ETF、指数、外汇和期货图表。价格可能延迟。"
+
+msgid "Current session: regular and extended hours"
+msgstr "当前交易时段：常规和延长交易时段"
+
+msgid "Current session: regular hours"
+msgstr "当前交易时段：常规交易时段"
+
+msgid "Data availability"
+msgstr "数据可用性"
+
+msgid "Extended hours"
+msgstr "延长交易时段"
+
+msgid "Futures"
+msgstr "期货"
+
+msgid "Include US stock and ETF premarket and after-hours data on intraday charts. Changes apply without restarting."
+msgstr "在日内图表中包含美国股票和 ETF 的盘前及盘后数据。更改无需重启即可生效。"
+
+msgid "May be delayed"
+msgstr "可能延迟"
+
+msgid "New York FX trading day"
+msgstr "纽约外汇交易日"
+
+msgid "No API key required. Yahoo data is indicative and may be delayed. Daily and longer candles remain regular-session bars."
+msgstr "无需 API 密钥。Yahoo 数据仅供参考且可能延迟。日线和更长周期的 K 线仍只包含常规交易时段。"
+
+msgid "Popular US stocks and ETFs"
+msgstr "热门美国股票和 ETF"
+
+msgid "Prices may be delayed"
+msgstr "价格可能延迟"
+
+msgid "The startup environment variable overrides the saved session preference."
+msgstr "启动时的环境变量会覆盖已保存的交易时段设置。"
+
+msgid "Trading session changed. Start debugging again to use the new data."
+msgstr "交易时段已更改。重新启动调试以使用新数据。"
+
+msgid "Trading sessions"
+msgstr "交易时段"
+
+msgid "Traditional markets"
+msgstr "传统市场"
+
+msgid "Yahoo preference saved."
+msgstr "已保存 Yahoo 设置。"
+
+msgid "Yahoo prices may be delayed; paper trading is unavailable."
+msgstr "Yahoo 价格可能延迟，无法进行模拟交易。"
+
+msgid "Premarket"
+msgstr "盘前"
+
+msgid "After hours"
+msgstr "盘后"

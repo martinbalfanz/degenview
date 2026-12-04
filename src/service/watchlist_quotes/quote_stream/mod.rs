@@ -114,4 +114,45 @@ mod tests {
         assert_eq!(tick.product_id, "BTC_USDT");
         assert!(tick.quote.price > 0.0 && tick.quote.previous_day_price.is_some());
     }
+    fn live_yahoo_tick(extended: bool) {
+        use degenview_market_core::market::yahoo_session::{Session, session_at};
+        let in_session = |timestamp| match session_at(timestamp) {
+            Some(Session::Regular) => !extended,
+            Some(Session::Pre | Session::Post) => extended,
+            None => false,
+        };
+        assert!(
+            in_session(crate::clock::now_ms()),
+            "run during the matching US trading session"
+        );
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let _socket = connect(DataSource::Yahoo, &["NVDA", "SPY", "TSLA"], sender);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        while let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) {
+            let Ok(tick) = receiver.recv_timeout(remaining) else {
+                break;
+            };
+            if tick.quote.timestamp_ms.is_some_and(in_session) {
+                assert!(tick.quote.price > 0.0);
+                println!(
+                    "{}: {} at {:?}",
+                    tick.product_id, tick.quote.price, tick.quote.timestamp_ms
+                );
+                return;
+            }
+        }
+        panic!("no Yahoo price in the expected session");
+    }
+
+    #[test]
+    #[ignore = "needs network and an open US market"]
+    fn live_yahoo_receives_regular_session_tick() {
+        live_yahoo_tick(false);
+    }
+
+    #[test]
+    #[ignore = "needs network and US premarket or after-hours activity"]
+    fn live_yahoo_receives_extended_session_tick() {
+        live_yahoo_tick(true);
+    }
 }

@@ -29,7 +29,7 @@ pub mod work_queue;
 use degenview_market::candles::normalize;
 use degenview_market::error::ProviderError;
 use degenview_market::venue::Venue;
-use degenview_market::venue::candles::{CandleRequest, Span};
+use degenview_market::venue::candles::{CandleRequest, Session, Span};
 use degenview_market::venue::exchange::ExchangeVenue;
 use degenview_market::venue::search::SearchResult;
 use degenview_market_core::exchange::Exchange;
@@ -126,25 +126,54 @@ pub fn month_trends() -> &'static discovery::trend::TrendLoader {
 /// cannot reach it, never a nearby one. A source whose API takes no time range
 /// (`Candles::Newest`) answers `ErrorKind::NoTimeRange` to any span but the newest.
 pub fn fetch_candles(request: &CandleRequest<'_>) -> Result<Vec<Kline>, ProviderError> {
-    let source = request.symbol.source();
-    let venue = for_source(source);
-    let fetch = |request: &CandleRequest<'_>| venue.candles().fetch(request).map(normalize);
-    let Span::Latest(limit) = request.span else {
-        return fetch(request);
-    };
+    let extended = crate::model::yahoo::session::extended_candles(
+        request.symbol.source(),
+        request.symbol.as_str(),
+        request.timeframe,
+    );
+    fetch_candles_in_session(request, extended).map(|(candles, _)| candles)
+}
+
+fn fetch_candles_in_session(
+    request: &CandleRequest<'_>,
+    extended: bool,
+) -> Result<(Vec<Kline>, i64), ProviderError> {
     let symbol = request.symbol;
     let timeframe = request.timeframe;
+    let source = symbol.source();
+    let venue = for_source(source);
+    let extended =
+        extended && source.yahoo_stream_symbol(symbol.as_str()) && timeframe.is_intraday();
+    let session = if extended {
+        Session::Extended
+    } else {
+        Session::Regular
+    };
+    let fetch = |request: &CandleRequest<'_>| {
+        venue
+            .candles()
+            .fetch(&request.with_session(session))
+            .map(normalize)
+    };
+    let Span::Latest(limit) = request.span else {
+        let started = crate::clock::now_ms();
+        return fetch(request).map(|candles| (candles, started));
+    };
     let tail = |limit: u32| fetch(&CandleRequest::latest(symbol, timeframe, limit as usize));
     match cache::policy(symbol.listing(), timeframe) {
-        Some(policy) => cache::fetch(
+        Some(policy) => cache::fetch_observed(
             source,
             symbol.as_str(),
             timeframe,
             limit as u32,
             policy,
+            extended,
             tail,
         ),
-        None => tail(limit as u32),
+        None => {
+            let started = crate::clock::now_ms();
+            tail(limit as u32).map(|candles| (candles, started))
+        }
     }
 }
 
@@ -161,6 +190,70 @@ pub fn fetch_klines(
         timeframe,
         limit as usize,
     ))
+}
+
+/// The captured candle session is kept for both the cache key and any requests it makes.
+pub(crate) fn fetch_klines_with_session(
+    source: DataSource,
+    symbol: &str,
+    timeframe: Timeframe,
+    limit: u32,
+    extended: bool,
+) -> Result<Vec<Kline>, ProviderError> {
+    fetch_candles_in_session(
+        &CandleRequest::latest(&VenueSymbol::new(source, symbol), timeframe, limit as usize),
+        extended,
+    )
+    .map(|(candles, _)| candles)
+}
+
+pub(crate) fn fetch_klines_range_with_session(
+    source: DataSource,
+    symbol: &str,
+    timeframe: Timeframe,
+    start_ms: i64,
+    end_ms: i64,
+    max: usize,
+    extended: bool,
+) -> Result<Vec<Kline>, ProviderError> {
+    fetch_candles_in_session(
+        &CandleRequest::between(
+            &VenueSymbol::new(source, symbol),
+            timeframe,
+            start_ms,
+            end_ms,
+            max,
+        ),
+        extended,
+    )
+    .map(|(candles, _)| candles)
+}
+
+pub(crate) fn fetch_yahoo_chart_observed(
+    symbol: &str,
+    timeframe: Timeframe,
+    limit: u32,
+    extended: bool,
+) -> Result<(Vec<Kline>, i64), ProviderError> {
+    fetch_candles_in_session(
+        &CandleRequest::latest(
+            &VenueSymbol::new(DataSource::Yahoo, symbol),
+            timeframe,
+            limit as usize,
+        ),
+        extended,
+    )
+}
+
+pub(crate) fn yahoo_current_hour_bucket(
+    symbol: &str,
+    timestamp: i64,
+    now: i64,
+    extended: bool,
+) -> Option<(i64, i64)> {
+    wiring::venues()
+        .yahoo
+        .current_hour_bucket(symbol, timestamp, now, extended)
 }
 
 /// A chart's candles and, for a streamed source that folds its candles, the base candles the
@@ -187,14 +280,18 @@ impl From<Vec<Kline>> for LiveCandles {
 /// ones, one more small request for those candles of the newest bucket (one bucket's
 /// worth, after the folded answer). A failed second request leaves `bars` empty: the candles are
 /// still good.
-pub fn fetch_klines_live(
+pub(crate) fn fetch_klines_live_with_session(
     source: DataSource,
     symbol: &str,
     timeframe: Timeframe,
     limit: u32,
+    extended: bool,
 ) -> Result<LiveCandles, ProviderError> {
     let symbol = VenueSymbol::new(source, symbol);
-    let candles = fetch_candles(&CandleRequest::latest(&symbol, timeframe, limit as usize))?;
+    let (candles, _) = fetch_candles_in_session(
+        &CandleRequest::latest(&symbol, timeframe, limit as usize),
+        extended,
+    )?;
     let bars = symbol
         .listing()
         .plan(timeframe)

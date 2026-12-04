@@ -300,6 +300,10 @@ msgid "A day is a UTC date: this market trades round the clock."
 msgstr ""
 
 #: src/ui/chart/session_stats_view/result.rs
+msgid "A day is the core session on {exchange}."
+msgstr ""
+
+#: src/ui/chart/session_stats_view/result.rs
 msgid "A day is the regular session in New York."
 msgstr ""
 
@@ -936,7 +940,7 @@ msgid "Add to chart"
 msgstr ""
 
 #: src/ui/chart/indicator_picker/mod.rs
-#: src/ui/workspace/tool_sidebar.rs
+#: src/ui/kit/star.rs
 msgid "Add to favorites"
 msgstr ""
 
@@ -974,10 +978,6 @@ msgstr ""
 
 #: src/service/provider_message.rs
 msgid "Add your Alpaca API key in Settings to see stock quotes"
-msgstr ""
-
-#: src/pine_studio/preview/market_picker.rs
-msgid "Add your Alpaca API keys in Settings."
 msgstr ""
 
 #: src/service/snapshot/providers/imgbb.rs
@@ -1061,6 +1061,11 @@ msgstr ""
 
 #: src/ui/portfolio/transactions.rs
 msgid "Adjustment"
+msgstr ""
+
+#: src/ui/chart/card/paint.rs
+#: src/ui/watchlist/sidebar/detail.rs
+msgid "After hours"
 msgstr ""
 
 #: src/pine_studio/editor/gutter/changes.rs
@@ -1449,6 +1454,10 @@ msgstr ""
 
 #: src/trading/broker/backend.rs
 msgid "An estimate: {assets} could not be priced and is left out."
+msgstr ""
+
+#: src/ui/chart/session_stats_view/result.rs
+msgid "An evening session belongs to the following trading date."
 msgstr ""
 
 #: src/service/snapshot/providers/self_hosted.rs
@@ -2563,6 +2572,10 @@ msgstr ""
 msgid "CMC Crypto Fear and Greed Index, {value} out of 100, {classification}."
 msgstr ""
 
+#: src/model/session_stats/mod.rs
+msgid "CME Globex trading day"
+msgstr ""
+
 #: src/ui/chart/object_tree/mod.rs
 msgid "COMPARED SYMBOLS"
 msgstr ""
@@ -3036,6 +3049,12 @@ msgstr ""
 msgid "Chart snapshot"
 msgstr ""
 
+#: src/ui/settings/window.rs
+msgid ""
+"Chart stocks, ETFs, indexes, currencies and futures without an API key. Prices"
+" may be delayed."
+msgstr ""
+
 #: src/model/chart/context/mod.rs
 msgid "Chart template"
 msgstr ""
@@ -3448,6 +3467,7 @@ msgstr ""
 
 #: src/pine_studio/editor/diff_view.rs
 #: src/pine_studio/editor/find.rs
+#: src/ui/chart/card/paint.rs
 #: src/ui/chart/indicator_picker/mod.rs
 #: src/ui/chart/symbol_picker/footer.rs
 #: src/ui/kit/dialog/mod.rs
@@ -4687,6 +4707,14 @@ msgstr ""
 msgid "Current sentiment gauge"
 msgstr ""
 
+#: src/ui/settings/window.rs
+msgid "Current session: regular and extended hours"
+msgstr ""
+
+#: src/ui/settings/window.rs
+msgid "Current session: regular hours"
+msgstr ""
+
 #: src/model/drawings/tool.rs
 msgid "Cursor"
 msgstr ""
@@ -4777,6 +4805,10 @@ msgstr ""
 #: src/model/chart/kind.rs
 #: src/ui/drawing/properties/fib_pages.rs
 msgid "Dashed"
+msgstr ""
+
+#: src/ui/settings/window.rs
+msgid "Data availability"
 msgstr ""
 
 #: src/ui/portfolio/asset_detail.rs
@@ -6353,6 +6385,12 @@ msgstr ""
 msgid "Extend right"
 msgstr ""
 
+#: src/ui/chart/card/frame.rs
+#: src/ui/settings/window.rs
+#: src/ui/watchlist/sidebar/detail.rs
+msgid "Extended hours"
+msgstr ""
+
 #: src/model/drawings/tool.rs
 msgid "Extended line"
 msgstr ""
@@ -6413,7 +6451,7 @@ msgstr ""
 msgid "Favorite"
 msgstr ""
 
-#: src/ui/workspace/tool_sidebar.rs
+#: src/ui/kit/star.rs
 msgid "Favorite {name}"
 msgstr ""
 
@@ -6955,6 +6993,10 @@ msgstr ""
 
 #: src/model/editor_theme/roles.rs
 msgid "Functions and methods the script defines, where defined and called."
+msgstr ""
+
+#: src/ui/chart/symbol_picker/search.rs
+msgid "Futures"
 msgstr ""
 
 #: src/model/drawings/tool.rs
@@ -7870,6 +7912,12 @@ msgstr ""
 #: src/ui/snapshot_studio/window/tests.rs
 #: src/ui/snapshot_studio/window/toolbar.rs
 msgid "Include"
+msgstr ""
+
+#: src/ui/settings/window.rs
+msgid ""
+"Include US stock and ETF premarket and after-hours data on intraday charts. "
+"Changes apply without restarting."
 msgstr ""
 
 #: src/ui/settings/snapshots.rs
@@ -9371,6 +9419,10 @@ msgstr ""
 msgid "Maximum permissions"
 msgstr ""
 
+#: src/model/watchlist/quote.rs
+msgid "May be delayed"
+msgstr ""
+
 #: src/model/drawings/tool.rs
 msgid "Measure"
 msgstr ""
@@ -9912,6 +9964,10 @@ msgstr ""
 msgid "New Watchlist…"
 msgstr ""
 
+#: src/model/session_stats/mod.rs
+msgid "New York FX trading day"
+msgstr ""
+
 #: src/ui/chart/settings/templates/mod.rs
 msgid "New charts"
 msgstr ""
@@ -9989,6 +10045,12 @@ msgstr ""
 
 #: src/ui/settings/ai.rs
 msgid "No API key"
+msgstr ""
+
+#: src/ui/settings/window.rs
+msgid ""
+"No API key required. Yahoo data is indicative and may be delayed. Daily and "
+"longer candles remain regular-session bars."
 msgstr ""
 
 #: src/ui/alert/center.rs
@@ -11132,7 +11194,6 @@ msgstr ""
 
 #: src/pine_studio/ai/panel.rs
 #: src/pine_studio/preview/chart.rs
-#: src/pine_studio/preview/market_picker.rs
 #: src/ui/alert/center.rs
 #: src/ui/broker/panel.rs
 #: src/ui/chart/symbol_picker/notice.rs
@@ -11985,7 +12046,7 @@ msgid "Popular"
 msgstr ""
 
 #: src/ui/portfolio/asset_picker.rs
-msgid "Popular US stocks and ETFs · free IEX feed"
+msgid "Popular US stocks and ETFs"
 msgstr ""
 
 #: src/ui/chart/symbol_picker/results.rs
@@ -12129,6 +12190,11 @@ msgstr ""
 #: src/ui/chart/symbol_picker/search.rs
 #: src/ui/portfolio/asset_picker.rs
 msgid "Predictions"
+msgstr ""
+
+#: src/ui/chart/card/paint.rs
+#: src/ui/watchlist/sidebar/detail.rs
+msgid "Premarket"
 msgstr ""
 
 #: src/ui/tradingview/result.rs
@@ -12308,6 +12374,10 @@ msgid_plural ""
 msgstr[0] ""
 msgstr[1] ""
 
+#: src/ui/chart/symbol_picker/detail/mod.rs
+msgid "Prices may be delayed"
+msgstr ""
+
 #: src/ui/portfolio/empty.rs
 msgid "Prices stream in for every asset you hold."
 msgstr ""
@@ -12438,6 +12508,7 @@ msgstr ""
 msgid "Provider"
 msgstr ""
 
+#: src/ui/chart/card/crosshair.rs
 #: src/ui/settings/window.rs
 msgid "Provisional"
 msgstr ""
@@ -12771,6 +12842,7 @@ msgid "Regression trend"
 msgstr ""
 
 #: src/model/chart/price_scale.rs
+#: src/ui/chart/card/paint.rs
 msgid "Regular"
 msgstr ""
 
@@ -12948,7 +13020,7 @@ msgid "Remove from chart"
 msgstr ""
 
 #: src/ui/chart/indicator_picker/mod.rs
-#: src/ui/workspace/tool_sidebar.rs
+#: src/ui/kit/star.rs
 msgid "Remove from favorites"
 msgstr ""
 
@@ -15125,6 +15197,7 @@ msgid "Staking Reward"
 msgstr ""
 
 #: src/model/watchlist/quote.rs
+#: src/ui/chart/symbol_picker/detail/mod.rs
 msgid "Stale"
 msgstr ""
 
@@ -15329,7 +15402,6 @@ msgid ""
 msgstr ""
 
 #: src/pine_studio/preview/market_picker.rs
-#: src/ui/chart/symbol_picker/search.rs
 #: src/ui/portfolio/asset_picker.rs
 msgid "Stocks"
 msgstr ""
@@ -15340,10 +15412,6 @@ msgstr ""
 
 #: src/ui/chart/symbol_picker/notice.rs
 msgid "Stocks could not be searched"
-msgstr ""
-
-#: src/pine_studio/preview/market_picker.rs
-msgid "Stocks need Alpaca market data"
 msgstr ""
 
 #: src/ui/chart/symbol_picker/notice.rs
@@ -16889,6 +16957,10 @@ msgstr ""
 msgid "The start is after the end, so nothing matches."
 msgstr ""
 
+#: src/ui/settings/window.rs
+msgid "The startup environment variable overrides the saved session preference."
+msgstr ""
+
 #: src/pine_studio/drawer/simulation.rs
 msgid ""
 "The strategy has closed {have}; the simulation takes up to {max} so the tab "
@@ -17518,12 +17590,11 @@ msgstr ""
 msgid "Timed out"
 msgstr ""
 
-#: src/pine_studio/bar.rs
-#: src/ui/workspace/toolbar.rs
+#: src/ui/kit/timeframe_picker/buttons.rs
 msgid "Timeframe"
 msgstr ""
 
-#: src/ui/workspace/toolbar.rs
+#: src/ui/kit/timeframe_picker/buttons.rs
 msgid "Timeframe: {timeframe}. Choose another"
 msgstr ""
 
@@ -17698,6 +17769,14 @@ msgstr ""
 msgid "Trading fee ({percent}%)"
 msgstr ""
 
+#: src/pine_studio/debug/mod.rs
+msgid "Trading session changed. Start debugging again to use the new data."
+msgstr ""
+
+#: src/ui/settings/window.rs
+msgid "Trading sessions"
+msgstr ""
+
 #: src/ui/trade/order_sheet/mod.rs
 msgid "Trading settings"
 msgstr ""
@@ -17712,6 +17791,10 @@ msgstr ""
 
 #: src/model/chart/kind.rs
 msgid "Traditional"
+msgstr ""
+
+#: src/ui/chart/symbol_picker/search.rs
+msgid "Traditional markets"
 msgstr ""
 
 #: src/ui/portfolio/import_preview.rs
@@ -19098,6 +19181,14 @@ msgstr ""
 
 #: src/model/drawings/tool.rs
 msgid "XABCD pattern"
+msgstr ""
+
+#: src/host/settings/mod.rs
+msgid "Yahoo preference saved."
+msgstr ""
+
+#: src/trading/paper/backend.rs
+msgid "Yahoo prices may be delayed; paper trading is unavailable."
 msgstr ""
 
 #: src/ui/chart/cmc_gauge.rs

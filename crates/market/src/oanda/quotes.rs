@@ -9,7 +9,7 @@ use super::wire::{Api, MARKET_STATUSES, api_request};
 use crate::candles::normalize;
 use crate::error::ProviderError;
 use crate::ports::http::Retry;
-use crate::venue::candles::{CandleRequest, Span};
+use crate::venue::candles::CandleRequest;
 use crate::venue::quotes::{Background, Fetched, Outcome, QuoteRequest, QuoteSource};
 use crate::venue::ticker::{json, number};
 use degenview_market_core::DataSource;
@@ -238,15 +238,7 @@ fn day_ago_price(
         api.candles(
             login,
             now,
-            &CandleRequest {
-                symbol: instrument,
-                timeframe: Timeframe::HOUR_1,
-                span: Span::Between {
-                    start_ms: start,
-                    end_ms: end,
-                    max: 1,
-                },
-            },
+            &CandleRequest::between(instrument, Timeframe::HOUR_1, start, end, 1),
         )
         .map(normalize)
     })

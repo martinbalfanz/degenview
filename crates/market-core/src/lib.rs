@@ -5,6 +5,7 @@
 
 pub mod calendar;
 pub mod depth;
+pub mod encoding;
 pub mod exchange;
 pub mod liquidation;
 pub mod lock;

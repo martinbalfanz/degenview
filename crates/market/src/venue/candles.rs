@@ -32,12 +32,21 @@ impl Span {
     }
 }
 
+/// Which trading hours a time-based market should serve.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Session {
+    #[default]
+    Regular,
+    Extended,
+}
+
 /// What a venue is asked for: candles of `timeframe` of one market.
 #[derive(Clone, Copy, Debug)]
 pub struct CandleRequest<'a> {
     pub symbol: &'a VenueSymbol,
     pub timeframe: Timeframe,
     pub span: Span,
+    pub session: Session,
 }
 
 impl<'a> CandleRequest<'a> {
@@ -47,6 +56,7 @@ impl<'a> CandleRequest<'a> {
             symbol,
             timeframe,
             span: Span::Latest(count),
+            session: Session::Regular,
         }
     }
 
@@ -61,12 +71,17 @@ impl<'a> CandleRequest<'a> {
         Self {
             symbol,
             timeframe,
+            session: Session::Regular,
             span: Span::Between {
                 start_ms,
                 end_ms,
                 max,
             },
         }
+    }
+
+    pub fn with_session(self, session: Session) -> Self {
+        Self { session, ..self }
     }
 }
 

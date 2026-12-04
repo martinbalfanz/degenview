@@ -848,10 +848,6 @@ msgstr "Hier Eckpunkt hinzufügen"
 msgid "Add your Alpaca API key in Settings to see stock quotes"
 msgstr "Hinterlege deinen Alpaca-API-Schlüssel in den Einstellungen, um Aktienkurse zu sehen"
 
-#: src/pine_studio/preview/market_picker.rs
-msgid "Add your Alpaca API keys in Settings."
-msgstr "Hinterlege deine Alpaca-API-Schlüssel in den Einstellungen."
-
 #: src/service/snapshot/providers/imgbb.rs
 msgid "Add your ImgBB API key in Settings ▸ Snapshots to share."
 msgstr "Hinterlege zum Teilen deinen ImgBB-API-Schlüssel unter Einstellungen ▸ Snapshots."
@@ -11031,10 +11027,6 @@ msgstr "Polylinie"
 msgid "Popular"
 msgstr "Beliebt"
 
-#: src/ui/portfolio/asset_picker.rs
-msgid "Popular US stocks and ETFs · free IEX feed"
-msgstr "Beliebte US-Aktien und ETFs · kostenloser IEX-Feed"
-
 #: src/ui/chart/symbol_picker/mod.rs src/ui/portfolio/asset_picker.rs
 msgid "Popular topics"
 msgstr "Beliebte Themen"
@@ -14151,10 +14143,6 @@ msgstr "Aktien & Devisen"
 #: src/ui/chart/symbol_picker/mod.rs
 msgid "Stocks could not be searched"
 msgstr "Aktien konnten nicht durchsucht werden"
-
-#: src/pine_studio/preview/market_picker.rs
-msgid "Stocks need Alpaca market data"
-msgstr "Aktien brauchen Alpaca-Marktdaten"
 
 #: src/ui/chart/symbol_picker/mod.rs
 msgid "Stocks need an Alpaca key"
@@ -21138,3 +21126,72 @@ msgstr "(UTC+9) Tokio"
 
 msgid "(UTC+10) Sydney"
 msgstr "(UTC+10) Sydney"
+
+msgid "A day is the core session on {exchange}."
+msgstr "Ein Tag entspricht der Haupthandelszeit an der Börse {exchange}."
+
+msgid "An evening session belongs to the following trading date."
+msgstr "Die Abendsitzung gehört zum nächsten Handelstag."
+
+msgid "CME Globex trading day"
+msgstr "CME-Globex-Handelstag"
+
+msgid "Chart stocks, ETFs, indexes, currencies and futures without an API key. Prices may be delayed."
+msgstr "Aktien, ETFs, Indizes, Währungen und Futures ohne API-Schlüssel im Chart anzeigen. Kurse können verzögert sein."
+
+msgid "Current session: regular and extended hours"
+msgstr "Aktuelle Handelszeit: regulärer und erweiterter Handel"
+
+msgid "Current session: regular hours"
+msgstr "Aktuelle Handelszeit: regulärer Handel"
+
+msgid "Data availability"
+msgstr "Datenverfügbarkeit"
+
+msgid "Extended hours"
+msgstr "Erweiterte Handelszeiten"
+
+msgid "Futures"
+msgstr "Futures"
+
+msgid "Include US stock and ETF premarket and after-hours data on intraday charts. Changes apply without restarting."
+msgstr "Vor- und nachbörslichen Handel mit US-Aktien und ETFs in Intraday-Charts anzeigen. Änderungen gelten ohne Neustart."
+
+msgid "May be delayed"
+msgstr "Möglicherweise verzögert"
+
+msgid "New York FX trading day"
+msgstr "New Yorker Devisenhandelstag"
+
+msgid "No API key required. Yahoo data is indicative and may be delayed. Daily and longer candles remain regular-session bars."
+msgstr "Kein API-Schlüssel erforderlich. Yahoo-Kurse dienen als Orientierung und können verzögert sein. Tageskerzen und längere Intervalle zeigen den regulären Handel."
+
+msgid "Popular US stocks and ETFs"
+msgstr "Beliebte US-Aktien und ETFs"
+
+msgid "Prices may be delayed"
+msgstr "Kurse können verzögert sein"
+
+msgid "The startup environment variable overrides the saved session preference."
+msgstr "Die beim Start gesetzte Umgebungsvariable hat Vorrang vor der gespeicherten Handelszeiteinstellung."
+
+msgid "Trading session changed. Start debugging again to use the new data."
+msgstr "Die Handelszeit wurde geändert. Starte das Debugging erneut, um die neuen Daten zu verwenden."
+
+msgid "Trading sessions"
+msgstr "Handelszeiten"
+
+msgid "Traditional markets"
+msgstr "Traditionelle Märkte"
+
+msgid "Yahoo preference saved."
+msgstr "Yahoo-Einstellung gespeichert."
+
+msgid "Yahoo prices may be delayed; paper trading is unavailable."
+msgstr "Yahoo-Kurse können verzögert sein. Papierhandel ist nicht verfügbar."
+
+msgid "Premarket"
+msgstr "Vor dem Börsenstart"
+
+msgid "After hours"
+msgstr "Nachbörslich"

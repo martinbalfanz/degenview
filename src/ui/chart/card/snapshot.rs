@@ -289,6 +289,8 @@ impl ChartCard {
             outputs: &outputs,
             indicators: &indicators,
             countdown: input.countdown,
+            preview: None,
+            session_levels: Default::default(),
         };
         let layout = self.frame_layout(&data, framing, rect, 0.0, painter, &style);
         let view = self
@@ -334,6 +336,7 @@ impl ChartCard {
                     chart_id: 0,
                     replay_active: input.replay_active,
                     time_lock: false,
+                    indicative_quote: false,
                     crosshair: None,
                 },
                 &mut overlays,

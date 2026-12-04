@@ -10,10 +10,10 @@ use super::{
     SentSaved, StagedChange, StagedOp, SyncTransport, TransportCommand, TransportEvent,
     TransportFactory, ZoneEvent,
 };
-use crate::model::encoding::{base64_decode, base64_encode};
 use crate::service::system::entitlements::{icloud_environment, read_self};
 #[cfg(test)]
 use crate::sync::record::{RecordName, SyncRecord};
+use degenview_market_core::encoding::{base64_decode, base64_encode};
 use serde_json::{Value, json};
 use std::ffi::c_void;
 use std::sync::Arc;

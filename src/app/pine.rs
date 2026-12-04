@@ -79,6 +79,7 @@ impl DegenViewApp {
     pub(super) fn tick_pine(&mut self, ctx: &egui::Context) {
         let store = lock(&self.store);
         let now = now_ms();
+        let policy = crate::model::yahoo::session::snapshot();
         let mut fired = Vec::new();
         let mut datasets = std::collections::HashMap::new();
         for tab in self.tabs.slots() {
@@ -118,7 +119,7 @@ impl DegenViewApp {
                 fired.extend(host.run_active_on(feed, now));
             }
         }
-        if !fired.is_empty() {
+        if !fired.is_empty() && crate::model::yahoo::session::snapshot() == policy {
             self.alerts.dispatch_pine(&fired, &store, &self.store, now);
         }
     }

@@ -17,11 +17,13 @@ use super::polymarket::Polymarket;
 use super::ports::context::MarketContext;
 use super::venue::Venue;
 use super::venue::exchange::ExchangeVenue;
+use super::yahoo::Yahoo;
 use degenview_market_core::DataSource;
 use degenview_market_core::exchange::Exchange;
 
 pub struct Venues {
     pub alpaca: Alpaca,
+    pub yahoo: Yahoo,
     pub binance: Binance,
     pub bybit: Bybit,
     pub cmc: CoinMarketCap,
@@ -43,6 +45,7 @@ impl Venues {
     pub fn new(context: &MarketContext) -> Self {
         Self {
             alpaca: Alpaca::new(context),
+            yahoo: Yahoo::new(context),
             binance: Binance::new(context),
             bybit: Bybit::new(context),
             cmc: CoinMarketCap::new(context),
@@ -76,6 +79,7 @@ impl Venues {
     pub fn venue(&self, id: DataSource) -> &dyn Venue {
         match id {
             DataSource::Alpaca => &self.alpaca,
+            DataSource::Yahoo => &self.yahoo,
             DataSource::Binance => &self.binance,
             DataSource::Bybit => &self.bybit,
             DataSource::CoinGecko => &self.coingecko,

@@ -4,7 +4,7 @@
 //! or without a user name and password. SOCKS4 and HTTPS proxies are not spoken here.
 
 use super::{Resolved, refresh_if_stale, route};
-use crate::model::encoding::base64_encode;
+use degenview_market_core::encoding::base64_encode;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;

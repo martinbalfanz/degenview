@@ -10,6 +10,7 @@ mod worker;
 
 use crate::model::chart::synthetic::Construction;
 use crate::model::pine::instance::{PineInstance, StoredInput, VisualOrder};
+use crate::model::yahoo::session::{self as yahoo_session, PolicySnapshot};
 use crate::pine::compiler::program::{ChartTheme, SymbolInfo, VisualOutput};
 use crate::pine::logs::LogHistory;
 use crate::pine::outputs::rebase::BarMap;
@@ -299,12 +300,22 @@ pub struct ChartRuns {
     /// keeps running; only what it writes from now on is left out.
     logging_paused: HashSet<u64>,
     handed: Option<HandedBars>,
+    session_policy: Option<PolicySnapshot>,
 }
 
 impl ChartRuns {
     /// Stops every run; the next frame starts the visible instances afresh. Logging choices stay.
     pub fn stop_all(&mut self) {
         self.runs.clear();
+    }
+
+    /// Invalidate outputs before any reader sees them, even on a hidden or
+    /// temporarily empty chart.
+    pub(crate) fn sync_session(&mut self, policy: PolicySnapshot) {
+        if self.session_policy != Some(policy) {
+            self.stop_all();
+            self.session_policy = Some(policy);
+        }
     }
 
     /// Stops every run and forgets every instance's logging choice (the chart's scripts were
@@ -441,6 +452,19 @@ impl ChartRuns {
         chart: &ChartFrame<'_>,
         instances: &[PineInstance],
     ) -> Vec<(Arc<VisualOutput>, VisualOrder, u64)> {
+        self.update_with_policy(repaint, chart, instances, yahoo_session::snapshot())
+    }
+
+    fn update_with_policy(
+        &mut self,
+        repaint: &egui::Context,
+        chart: &ChartFrame<'_>,
+        instances: &[PineInstance],
+        policy: PolicySnapshot,
+    ) -> Vec<(Arc<VisualOutput>, VisualOrder, u64)> {
+        // Even a crypto script may request Yahoo data. Do not retain output
+        // or controller state computed under another session policy.
+        self.sync_session(policy);
         if instances.iter().all(|instance| !instance.visible) {
             self.runs.clear();
             self.handed = None;
@@ -467,7 +491,7 @@ impl ChartRuns {
                 .get(&instance.id)
                 .is_some_and(|run| run.is_of(instance, &chart.series) && run.theme == chart.theme);
             if !configured {
-                self.start(repaint, chart, instance);
+                self.start(repaint, chart, instance, policy);
             }
             let Some(run) = self.runs.get_mut(&instance.id) else {
                 continue;
@@ -543,7 +567,13 @@ impl ChartRuns {
     /// own output, what the run it replaces last drew cleanly stays up if it was of the same
     /// series. What the script declared stays known whatever the bars are, and however many runs
     /// are replaced before one answers, so the chart does not lose and regain panes.
-    fn start(&mut self, repaint: &egui::Context, chart: &ChartFrame<'_>, instance: &PineInstance) {
+    fn start(
+        &mut self,
+        repaint: &egui::Context,
+        chart: &ChartFrame<'_>,
+        instance: &PineInstance,
+        policy: PolicySnapshot,
+    ) {
         self.epochs += 1;
         let previous = self.runs.remove(&instance.id);
         let last_valid = previous
@@ -559,6 +589,7 @@ impl ChartRuns {
                 symbol: chart.series.symbol.clone(),
                 bar_seconds: chart.series.bar_seconds,
                 timeframe_seconds: chart.series.timeframe.map(seconds_of),
+                session_policy: policy,
             },
             repaint.clone(),
         );

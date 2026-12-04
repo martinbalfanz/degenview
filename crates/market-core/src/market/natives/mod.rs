@@ -181,6 +181,9 @@ const ALPACA: [Timeframe; 8] = [
     Timeframe::MONTH_1,
 ];
 
+/// UTC-grid Yahoo natives. A native US equity hour is selected only for the exact instrument.
+const YAHOO: [Timeframe; 4] = [minutes(1), minutes(5), minutes(15), Timeframe::DAY_1];
+
 /// Oanda's granularities: S5, S10, S15, S30, M1, M2, M4, M5, M10, M15, M30, H1, H2, H4, H6, H8,
 /// H12, D and W. Every request asks Oanda for UTC alignment (`alignmentTimezone=UTC`,
 /// `dailyAlignment=0`, `weeklyAlignment=Monday`), so these bars open on the UTC grid like every
@@ -238,6 +241,7 @@ impl DataSource {
             Self::Gate => &GATE,
             Self::Mexc => &MEXC,
             Self::Alpaca => &ALPACA,
+            Self::Yahoo => &YAHOO,
             Self::Oanda => &OANDA,
             Self::DexScreener => &GECKOTERMINAL,
             Self::CoinGecko | Self::Polymarket | Self::Kalshi | Self::CoinMarketCap => &[],
@@ -259,13 +263,22 @@ impl DataSource {
     /// holidays and early closes that nothing here knows, so a countdown would run through a
     /// closed market.
     pub fn counts_down_bars(self) -> bool {
-        !self.natives().is_empty() && self.grid() == Grid::Utc
+        !self.natives().is_empty() && self.grid() == Grid::Utc && !self.is_us_equity_source()
     }
 
     /// How `timeframe` is made from the source's own candles; `None` for a source that has none
     /// or whose candles no fold of reaches it.
     pub fn plan(self, timeframe: Timeframe) -> Option<FoldPlan> {
         FoldPlan::in_grid(self.grid(), timeframe, self.natives())
+    }
+
+    /// Native US Yahoo hours have session boundaries and are never used as a fold base.
+    pub fn plan_for(self, symbol: &str, timeframe: Timeframe) -> Option<FoldPlan> {
+        if super::yahoo_session::native_hourly(self, symbol, timeframe) {
+            FoldPlan::new(timeframe, &[timeframe])
+        } else {
+            self.plan(timeframe)
+        }
     }
 
     /// Whether the source can chart `timeframe`: its candles fold to it, CoinGecko's price
@@ -280,6 +293,7 @@ impl DataSource {
             | Self::Gate
             | Self::Mexc
             | Self::Alpaca
+            | Self::Yahoo
             | Self::Oanda
             | Self::DexScreener => self.plan(timeframe).is_some(),
             Self::CoinGecko => samples::chart_days(timeframe, 1).is_some(),
@@ -295,6 +309,7 @@ impl DataSource {
     /// pages at all is its venue's say (`service::pages_back`).
     pub fn history_outlasts_a_page(self, timeframe: Timeframe) -> bool {
         match self {
+            Self::Yahoo => self.serves(timeframe),
             Self::DexScreener => self.plan(timeframe).is_some_and(|plan| {
                 let page_days = plan.base().nominal_ms() * GECKOTERMINAL_PAGE as i64 / 86_400_000;
                 page_days < GECKOTERMINAL_HISTORY_DAYS

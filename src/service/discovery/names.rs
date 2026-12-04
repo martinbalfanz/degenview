@@ -54,7 +54,7 @@ impl Directory {
             },
             // A pool's tokens name themselves; a ticker would name a different token.
             DataSource::DexScreener => own,
-            DataSource::Alpaca => AssetNames {
+            DataSource::Alpaca | DataSource::Yahoo => AssetNames {
                 base: result
                     .company()
                     .map(company_name)

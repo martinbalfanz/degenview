@@ -11,8 +11,8 @@ use crate::mcp::tools::{
     Caller, DegenViewMcp, failure, parse_chart_id, parse_workspace_id, unexpected,
 };
 use crate::model::chart::snapshot::SnapshotScale;
-use crate::model::encoding::base64_encode;
 use crate::model::mcp::Permission;
+use degenview_market_core::encoding::base64_encode;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::{tool, tool_router};

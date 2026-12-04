@@ -84,6 +84,7 @@ fn older_candles_can_be_had_where_they_could_when_the_sources_were_listed_by_han
             let expected = match source {
                 source if exchanges.contains(&source) => true,
                 DexScreener => pools.contains(&timeframe),
+                DataSource::Yahoo => source.serves(timeframe),
                 _ => false,
             };
             assert_eq!(

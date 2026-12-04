@@ -4,6 +4,7 @@
 pub enum VolumeKind {
     QuoteCurrency,
     Shares,
+    Contracts,
     Base,
 }
 
